@@ -1,0 +1,63 @@
+.role-toggle {
+  display: flex;
+  background: rgba(0,0,0,0.05);
+  border-radius: var(--card-radius);
+  padding: 4px;
+}
+
+.role-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-radius: calc(var(--card-radius) - 4px);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s ease;
+}
+
+.role-btn.active {
+  background: var(--white);
+  color: var(--primary-color);
+  box-shadow: var(--soft-shadow);
+}
+
+.ml-auto {
+  margin-left: auto;
+}
+
+@media (max-width: 1024px) {
+  .grid-4, .grid-3 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  
+  .dashboard-grid {
+    flex-direction: column;
+  }
+  
+  .side-column {
+    width: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+  .sidebar {
+    display: none; /* In a real app, implement a mobile menu */
+  }
+  
+  .main-content {
+    padding: 20px;
+  }
+  
+  .grid-4, .grid-3, .grid-2, .summary-grid, .profile-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .logo-mobile {
+    display: block !important;
+    font-size: 20px;
+  }
+}
