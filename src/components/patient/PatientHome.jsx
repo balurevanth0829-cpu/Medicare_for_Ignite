@@ -7,18 +7,201 @@ import {
   MessageSquare, Moon, Sun, Heart, Syringe,
   ShieldCheck, Watch, Plus, ArrowRight, Zap, QrCode, Calendar,
   Clock, CheckCircle, XCircle, ChevronRight, BarChart2, Star, Printer, Brain,
-  Trash2
+  Trash2, Loader2, Edit3, AlertCircle
 } from 'lucide-react';
+import {
+  getCurrentCoordinates,
+  fetchNearbyHospitals,
+  getCachedNearbyHospitals,
+} from '../../services/hospitalService';
+import { useMediLink } from '../../context/MediLinkContext';
+import { calculateAgeFromDob } from '../../services/patientDataCore';
+import {
+  formatHealthDetailsDate,
+  hasSavedHealthDetails,
+  validateHealthDetails,
+} from '../../services/healthDetailsHelpers';
+import Modal from '../shared/Modal';
 import '../PatientDashboard.css';
 
 const PatientDashboard = () => {
+  const {
+    patientProfile,
+    authUser,
+    healthDetails,
+    healthDetailsLoading,
+    healthDetailsError,
+    refreshHealthDetails,
+    savePatientHealthDetails,
+  } = useMediLink();
+  const displayName = patientProfile?.name || authUser?.displayName || 'Patient';
+  const firstName = displayName.split(' ')[0] || 'Patient';
+  const displayHealthId = patientProfile?.healthId || 'Health ID';
+  const computedAge = calculateAgeFromDob(patientProfile?.dob);
+  const hasDetails = hasSavedHealthDetails(healthDetails);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [isDarkMode, setIsDarkMode] = useState(false);
+  const [nearestHospital, setNearestHospital] = useState(null);
+  const [hospitalArea, setHospitalArea] = useState('');
+  const [hospitalLoading, setHospitalLoading] = useState(true);
+  const [hospitalError, setHospitalError] = useState('');
+
+  // Patient Health Details Modal & Form State
+  const [isHealthModalOpen, setIsHealthModalOpen] = useState(false);
+  const [healthForm, setHealthForm] = useState({
+    weight: '',
+    height: '',
+    systolicBP: '',
+    diastolicBP: '',
+  });
+  const [badInputs, setBadInputs] = useState({});
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [isSavingHealth, setIsSavingHealth] = useState(false);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (authUser?.uid) {
+      refreshHealthDetails();
+    }
+  }, [authUser?.uid, refreshHealthDetails]);
+
+  const openHealthDetailsModal = () => {
+    if (hasDetails) {
+      setHealthForm({
+        weight: String(healthDetails.weight),
+        height: String(healthDetails.height),
+        systolicBP: String(healthDetails.systolicBP),
+        diastolicBP: String(healthDetails.diastolicBP),
+      });
+    } else {
+      setHealthForm({
+        weight: '',
+        height: '',
+        systolicBP: '',
+        diastolicBP: '',
+      });
+    }
+    setBadInputs({});
+    setFieldErrors({});
+    setSubmitError('');
+    setIsHealthModalOpen(true);
+  };
+
+  const closeHealthDetailsModal = () => {
+    if (isSavingHealth) return;
+    setIsHealthModalOpen(false);
+    setBadInputs({});
+    setFieldErrors({});
+    setSubmitError('');
+  };
+
+  const handleHealthInputChange = (field) => (e) => {
+    const { value, validity } = e.target;
+    setHealthForm((prev) => ({ ...prev, [field]: value }));
+    setBadInputs((prev) => ({ ...prev, [field]: Boolean(validity?.badInput) }));
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (submitError) setSubmitError('');
+  };
+
+  const handleSaveHealthDetails = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+
+    const validation = validateHealthDetails(healthForm, badInputs);
+    if (!validation.valid) {
+      setFieldErrors(validation.errors);
+      return;
+    }
+
+    setFieldErrors({});
+    setIsSavingHealth(true);
+    try {
+      await savePatientHealthDetails(healthForm, badInputs);
+      setIsHealthModalOpen(false);
+      setBadInputs({});
+    } catch (err) {
+      if (err?.validationErrors) {
+        setFieldErrors(err.validationErrors);
+      } else if (err?.code === 'permission-denied') {
+        setSubmitError('You do not have permission to update this record. Please sign in again.');
+      } else {
+        setSubmitError(err?.message || 'Failed to save health details. Please try again.');
+      }
+    } finally {
+      setIsSavingHealth(false);
+    }
+  };
+
+  const displayWeightKg = hasDetails ? `${healthDetails.weight} kg` : '—';
+  const displayHeightCm = hasDetails ? `${healthDetails.height} cm` : '—';
+  const displaySystolic = hasDetails ? `${healthDetails.systolicBP} mmHg` : '—';
+  const displayDiastolic = hasDetails ? `${healthDetails.diastolicBP} mmHg` : '—';
+  const lastUpdatedText = hasDetails ? formatHealthDetailsDate(healthDetails.updatedAt) : '';
+
+  const computedBmiText = (() => {
+    let hCm = hasDetails ? healthDetails.height : null;
+    let wKg = hasDetails ? healthDetails.weight : null;
+    if (!hCm || !wKg) {
+      const hMatch = String(patientProfile?.height || '').match(/(\d+(?:\.\d+)?)\s*cm/i);
+      const wMatch = String(patientProfile?.weight || '').match(/(\d+(?:\.\d+)?)\s*kg/i);
+      if (hMatch && wMatch) {
+        hCm = Number(hMatch[1]);
+        wKg = Number(wMatch[1]);
+      }
+    }
+    if (hCm && wKg) {
+      const hM = hCm / 100;
+      if (hM > 0.5 && wKg > 1) {
+        const bmi = wKg / (hM * hM);
+        const label = bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Normal' : bmi < 30 ? 'Overweight' : 'Obese';
+        return `${bmi.toFixed(1)} (${label})`;
+      }
+    }
+    return '—';
+  })();
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 60000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const cached = getCachedNearbyHospitals();
+    if (cached && cached.hospitals?.length > 0) {
+      setNearestHospital(cached.hospitals[0]);
+      setHospitalArea(cached.area || '');
+      setHospitalLoading(false);
+      return undefined;
+    }
+
+    (async () => {
+      try {
+        const coords = await getCurrentCoordinates();
+        let data = await fetchNearbyHospitals(coords.lat, coords.lng, 5000);
+        if (data.hospitals.length === 0) {
+          data = await fetchNearbyHospitals(coords.lat, coords.lng, 10000);
+        }
+        if (!active) return;
+        setNearestHospital(data.hospitals[0] || null);
+        setHospitalArea(data.area || '');
+      } catch (err) {
+        if (!active) return;
+        setHospitalError(err?.message || 'Allow location access to view nearby hospitals.');
+      } finally {
+        if (active) setHospitalLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -27,7 +210,7 @@ const PatientDashboard = () => {
       {/* HEADER */}
       <div className="dashboard-header flex-between sticky-header">
         <div>
-          <h1 className="page-title m-0">Welcome, Vinay 👋</h1>
+          <h1 className="page-title m-0">Welcome, {firstName} 👋</h1>
           <p className="body-text m-0 mt-4 font-bold text-primary">Your Health. Anywhere. Anytime.</p>
         </div>
 
@@ -41,10 +224,10 @@ const PatientDashboard = () => {
           </button>
           
           <div className="cursor-pointer flex items-center gap-12 ml-12" onClick={() => navigate('/dashboard/patient/profile')}>
-            <img src="/patient-avatar.png" alt="Avatar" className="header-avatar" />
+            <img src={patientProfile?.photo || '/patient-avatar.png'} alt="Avatar" className="header-avatar" />
             <div className="hidden md-block">
-              <span className="font-bold text-sm block leading-none mb-4">Vinay</span>
-              <span className="caption block leading-none">ML-2026-7G5K9</span>
+              <span className="font-bold text-sm block leading-none mb-4">{firstName}</span>
+              <span className="caption block leading-none">{displayHealthId}</span>
             </div>
           </div>
         </div>
@@ -85,38 +268,95 @@ const PatientDashboard = () => {
 
         {/* MAIN: Health Summary + Health Score */}
         <div className="grid-4">
-          <div className="section-wrapper" style={{ gridColumn: 'span 3' }}>
-            <h2 className="section-title">Health Summary</h2>
-            <div className="premium-card clickable-card" onClick={() => navigate('/dashboard/patient/profile')}>
+          <div className="section-wrapper health-summary-span">
+            <div className="health-summary-header">
+              <h2 className="section-title m-0">Health Summary</h2>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={openHealthDetailsModal}
+              >
+                {hasDetails ? <Edit3 size={16} /> : <Plus size={16} />}
+                <span>{hasDetails ? 'Edit Your Details' : 'Add Your Details'}</span>
+              </button>
+            </div>
+
+            <div className="premium-card">
+              {healthDetailsLoading ? (
+                <div className="health-details-loading">
+                  <Loader2 size={18} color="var(--primary)" className="auth-spin" />
+                  <span>Loading your health details...</span>
+                </div>
+              ) : healthDetailsError ? (
+                <div className="health-details-alert mb-16" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{healthDetailsError}</span>
+                </div>
+              ) : !hasDetails ? (
+                <div className="health-details-empty mb-16">
+                  <Heart size={20} color="var(--primary)" />
+                  <div>
+                    <p className="m-0 font-bold text-sm health-details-empty-title">
+                      No health details added yet
+                    </p>
+                    <p className="caption m-0">
+                      Click &ldquo;Add Your Details&rdquo; to record your weight, height, and blood pressure.
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
               <div className="summary-grid">
                 <div className="summary-mini-card">
+                  <span className="summary-label">Weight (kg)</span>
+                  <span className="summary-value">{displayWeightKg}</span>
+                </div>
+                <div className="summary-mini-card">
+                  <span className="summary-label">Height (cm)</span>
+                  <span className="summary-value">{displayHeightCm}</span>
+                </div>
+                <div className="summary-mini-card">
+                  <span className="summary-label">Systolic BP (mmHg)</span>
+                  <span className="summary-value">{displaySystolic}</span>
+                </div>
+                <div className="summary-mini-card">
+                  <span className="summary-label">Diastolic BP (mmHg)</span>
+                  <span className="summary-value">{displayDiastolic}</span>
+                </div>
+                <div className="summary-mini-card">
                   <span className="summary-label">Blood Group</span>
-                  <span className="summary-value text-danger">O+</span>
+                  <span className="summary-value text-danger">{patientProfile?.bloodGroup || '—'}</span>
                 </div>
                 <div className="summary-mini-card">
                   <span className="summary-label">Age</span>
-                  <span className="summary-value">20 yrs</span>
-                </div>
-                <div className="summary-mini-card">
-                  <span className="summary-label">Height</span>
-                  <span className="summary-value">175 cm</span>
-                </div>
-                <div className="summary-mini-card">
-                  <span className="summary-label">Weight</span>
-                  <span className="summary-value">70 kg</span>
+                  <span className="summary-value">{computedAge !== null ? `${computedAge} yrs` : '—'}</span>
                 </div>
                 <div className="summary-mini-card">
                   <span className="summary-label">BMI</span>
-                  <span className="summary-value">22.8 (Normal)</span>
+                  <span className="summary-value">{computedBmiText}</span>
                 </div>
                 <div className="summary-mini-card">
                   <span className="summary-label">Insurance</span>
                   <span className="summary-value text-success">Active</span>
                 </div>
-                <div className="summary-mini-card">
-                  <span className="summary-label">Organ Donor</span>
-                  <span className="summary-value text-success">Yes</span>
-                </div>
+              </div>
+
+              <div className="health-details-footer">
+                <span className="caption health-details-updated">
+                  <Clock size={14} />
+                  {hasDetails && lastUpdatedText
+                    ? `Last updated: ${lastUpdatedText}`
+                    : hasDetails
+                    ? 'Last updated: Recently saved'
+                    : 'Not updated yet'}
+                </span>
+                <button
+                  type="button"
+                  className="health-profile-link"
+                  onClick={() => navigate('/dashboard/patient/profile')}
+                >
+                  View Full Profile <ChevronRight size={14} />
+                </button>
               </div>
             </div>
           </div>
@@ -243,25 +483,212 @@ const PatientDashboard = () => {
           <div className="section-wrapper">
             <h2 className="section-title">Nearby Hospitals</h2>
             <div className="premium-card clickable-card h-full" onClick={() => navigate('/dashboard/patient/hospitals')}>
-              <div className="hospital-card" style={{ border: 'none', padding: 0, boxShadow: 'none' }}>
-                <img src="https://images.unsplash.com/photo-1587351021759-3e566b6af7cc?q=80&w=600&auto=format&fit=crop" alt="Apollo Hospital" className="hospital-img rounded-lg mb-16" style={{ height: '140px', objectFit: 'cover' }} />
-                <div className="hospital-info">
-                  <div className="flex-between">
-                    <h3 className="card-title m-0">Apollo Hospital</h3>
-                    <span className="badge badge-success">Open</span>
+              <div className="hospital-card" style={{ border: 'none', padding: 0, boxShadow: 'none', flex: 1 }}>
+                {hospitalLoading ? (
+                  <div style={{ padding: '32px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', textAlign: 'center' }}>
+                    <Loader2 size={28} color="var(--primary)" className="auth-spin" />
+                    <p className="caption m-0">Detecting your location and loading nearby hospitals...</p>
                   </div>
-                  <div className="flex-row gap-16 caption mb-16 mt-8">
-                    <span className="flex-row gap-4"><MapPin size={14}/> 3.2 km</span>
-                    <span className="flex-row gap-4 text-warning"><Star size={14} fill="currentColor"/> 4.8</span>
+                ) : nearestHospital ? (
+                  <div className="hospital-info" style={{ padding: '8px 0', flex: 1, justifyContent: 'space-between' }}>
+                    <div>
+                      <div className="flex-between" style={{ gap: '8px', alignItems: 'flex-start' }}>
+                        <h3 className="card-title m-0">{nearestHospital.name}</h3>
+                        {nearestHospital.is24x7 ? (
+                          <span className="badge badge-success">24/7 Open</span>
+                        ) : nearestHospital.emergency ? (
+                          <span className="badge badge-danger">Emergency</span>
+                        ) : (
+                          <span className="badge badge-primary">{nearestHospital.facilityType}</span>
+                        )}
+                      </div>
+                      <div className="flex-row gap-16 caption mt-8 mb-8" style={{ flexWrap: 'wrap' }}>
+                        <span className="flex-row gap-4"><MapPin size={14} color="var(--primary)" /> {nearestHospital.distance} away</span>
+                        {nearestHospital.phone && (
+                          <span className="flex-row gap-4"><Phone size={14} color="var(--success)" /> {nearestHospital.phone}</span>
+                        )}
+                      </div>
+                      <p className="caption m-0 mb-16">
+                        {nearestHospital.address || hospitalArea || `Lat ${nearestHospital.lat.toFixed(4)}, Lng ${nearestHospital.lng.toFixed(4)}`}
+                      </p>
+                    </div>
+                    <span className="text-primary font-bold text-sm flex items-center gap-4">
+                      <Navigation size={16} /> View All Nearby Hospitals <ChevronRight size={16} />
+                    </span>
                   </div>
-                  <span className="text-primary font-bold text-sm flex items-center gap-4"><Navigation size={16}/> View All Nearby Hospitals <ChevronRight size={16}/></span>
-                </div>
+                ) : (
+                  <div style={{ padding: '24px 8px', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '10px', flex: 1, justifyContent: 'space-between' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                        <MapPin size={20} color="var(--primary)" />
+                        <h3 className="card-title m-0">Find Hospitals Near You</h3>
+                      </div>
+                      <p className="caption m-0">
+                        {hospitalError || 'Open Nearby Hospitals and allow location access to view real hospitals around you.'}
+                      </p>
+                    </div>
+                    <span className="text-primary font-bold text-sm flex items-center gap-4">
+                      <Navigation size={16} /> Open Nearby Hospitals <ChevronRight size={16} />
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
         </div>
 
       </div>
+
+      {/* PATIENT HEALTH DETAILS MODAL */}
+      <Modal
+        isOpen={isHealthModalOpen}
+        onClose={closeHealthDetailsModal}
+        title={hasDetails ? 'Edit Your Details' : 'Add Your Details'}
+        maxWidth="600px"
+      >
+        <p className="caption m-0 mb-16">
+          Enter your latest body measurements and blood pressure readings. These are securely saved to your personal account.
+        </p>
+
+        {submitError && (
+          <div className="health-details-alert mb-16" role="alert">
+            <AlertCircle size={18} />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveHealthDetails} noValidate className="health-details-form">
+          <div className="health-details-form-grid">
+            <div className="health-detail-field">
+              <label htmlFor="health-weight" className="health-detail-label">
+                Weight (kg) <span className="text-danger">*</span>
+              </label>
+              <input
+                id="health-weight"
+                name="weight"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                placeholder="e.g., 68.5"
+                value={healthForm.weight}
+                onChange={handleHealthInputChange('weight')}
+                disabled={isSavingHealth}
+                aria-invalid={Boolean(fieldErrors.weight)}
+                aria-describedby={fieldErrors.weight ? 'health-weight-error' : undefined}
+                className={`health-detail-input ${fieldErrors.weight ? 'input-error' : ''}`}
+              />
+              {fieldErrors.weight && (
+                <span id="health-weight-error" className="health-detail-error" role="alert">
+                  {fieldErrors.weight}
+                </span>
+              )}
+            </div>
+
+            <div className="health-detail-field">
+              <label htmlFor="health-height" className="health-detail-label">
+                Height (cm) <span className="text-danger">*</span>
+              </label>
+              <input
+                id="health-height"
+                name="height"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                placeholder="e.g., 172.5"
+                value={healthForm.height}
+                onChange={handleHealthInputChange('height')}
+                disabled={isSavingHealth}
+                aria-invalid={Boolean(fieldErrors.height)}
+                aria-describedby={fieldErrors.height ? 'health-height-error' : undefined}
+                className={`health-detail-input ${fieldErrors.height ? 'input-error' : ''}`}
+              />
+              {fieldErrors.height && (
+                <span id="health-height-error" className="health-detail-error" role="alert">
+                  {fieldErrors.height}
+                </span>
+              )}
+            </div>
+
+            <div className="health-detail-field">
+              <label htmlFor="health-systolic" className="health-detail-label">
+                Systolic Blood Pressure (mmHg) <span className="text-danger">*</span>
+              </label>
+              <input
+                id="health-systolic"
+                name="systolicBP"
+                type="number"
+                inputMode="numeric"
+                step="1"
+                min="1"
+                placeholder="e.g., 120"
+                value={healthForm.systolicBP}
+                onChange={handleHealthInputChange('systolicBP')}
+                disabled={isSavingHealth}
+                aria-invalid={Boolean(fieldErrors.systolicBP)}
+                aria-describedby={fieldErrors.systolicBP ? 'health-systolic-error' : undefined}
+                className={`health-detail-input ${fieldErrors.systolicBP ? 'input-error' : ''}`}
+              />
+              {fieldErrors.systolicBP && (
+                <span id="health-systolic-error" className="health-detail-error" role="alert">
+                  {fieldErrors.systolicBP}
+                </span>
+              )}
+            </div>
+
+            <div className="health-detail-field">
+              <label htmlFor="health-diastolic" className="health-detail-label">
+                Diastolic Blood Pressure (mmHg) <span className="text-danger">*</span>
+              </label>
+              <input
+                id="health-diastolic"
+                name="diastolicBP"
+                type="number"
+                inputMode="numeric"
+                step="1"
+                min="1"
+                placeholder="e.g., 80"
+                value={healthForm.diastolicBP}
+                onChange={handleHealthInputChange('diastolicBP')}
+                disabled={isSavingHealth}
+                aria-invalid={Boolean(fieldErrors.diastolicBP)}
+                aria-describedby={fieldErrors.diastolicBP ? 'health-diastolic-error' : undefined}
+                className={`health-detail-input ${fieldErrors.diastolicBP ? 'input-error' : ''}`}
+              />
+              {fieldErrors.diastolicBP && (
+                <span id="health-diastolic-error" className="health-detail-error" role="alert">
+                  {fieldErrors.diastolicBP}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="health-details-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={closeHealthDetailsModal}
+              disabled={isSavingHealth}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isSavingHealth}
+            >
+              {isSavingHealth ? (
+                <>
+                  <Loader2 size={16} className="auth-spin" /> Saving...
+                </>
+              ) : (
+                'Save Details'
+              )}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

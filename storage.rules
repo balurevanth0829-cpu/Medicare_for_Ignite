@@ -1,0 +1,36 @@
+rules_version = '2';
+
+// MediCare Firebase Storage Security Rules
+// Strict patient isolation: medical reports live strictly under /patients/{uid}/reports/{recordId}/{fileName}
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner(patientId) {
+      return request.auth != null && request.auth.uid == patientId;
+    }
+
+    function isAllowedReportType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('image/jpeg')
+        || request.resource.contentType.matches('image/png')
+        || request.resource.contentType.matches('image/webp')
+        || request.resource.contentType.matches('text/plain')
+        || request.resource.contentType.matches('text/csv')
+        || request.resource.contentType.matches('application/json');
+    }
+
+    function isUnderMaxSize() {
+      return request.resource.size > 0 && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    match /patients/{patientId}/reports/{recordId}/{fileName} {
+      allow read: if isOwner(patientId);
+      allow create, update: if isOwner(patientId) && isAllowedReportType() && isUnderMaxSize();
+      allow delete: if isOwner(patientId);
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -301,10 +301,6 @@
   color: #2563EB;
 }
 
-.doctor-card .feature-icon {
-  color: #1E3A8A;
-}
-
 .role-action-btn {
   width: 100%;
   padding: 1.125rem;
@@ -325,17 +321,6 @@
 .patient-btn:hover {
   background: #2563EB;
   box-shadow: 0 10px 15px -3px rgba(37, 99, 235, 0.5);
-}
-
-.doctor-btn {
-  background: #1e3a8a;
-  color: white;
-  box-shadow: 0 4px 6px -1px rgba(30, 58, 138, 0.4);
-}
-
-.doctor-btn:hover {
-  background: #172554;
-  box-shadow: 0 10px 15px -3px rgba(23, 37, 84, 0.5);
 }
 
 /* Responsive */

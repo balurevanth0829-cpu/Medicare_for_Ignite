@@ -1,11 +1,13 @@
 import React from 'react';
 import { useMediLink } from '../../context/MediLinkContext';
+import { calculateAgeFromDob } from '../../services/patientDataCore';
 import { UserRound, Mail, Phone, MapPin, Edit3, Shield, Key, Download, CheckCircle2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const PatientProfile = () => {
   const { patientProfile, showToast } = useMediLink();
   const navigate = useNavigate();
+  const age = calculateAgeFromDob(patientProfile?.dob);
 
   const handleExportData = () => {
     showToast(`Exporting full medical profile archive for ${patientProfile.name}...`, 'info');
@@ -63,7 +65,9 @@ const PatientProfile = () => {
             <div className="grid-2 gap-16 text-sm" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
               <div className="p-12 bg-slate-50 border rounded-lg" style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                 <p className="text-xs text-secondary m-0">Date of Birth</p>
-                <p className="font-bold text-slate-800 m-0 mt-4">{patientProfile.dob} (20 yrs)</p>
+                <p className="font-bold text-slate-800 m-0 mt-4">
+                  {patientProfile.dob ? `${patientProfile.dob}${age !== null ? ` (${age} yrs)` : ''}` : 'Not set'}
+                </p>
               </div>
               <div className="p-12 bg-slate-50 border rounded-lg" style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                 <p className="text-xs text-secondary m-0">Gender</p>
@@ -75,7 +79,9 @@ const PatientProfile = () => {
               </div>
               <div className="p-12 bg-slate-50 border rounded-lg" style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                 <p className="text-xs text-secondary m-0">Height / Weight</p>
-                <p className="font-bold text-slate-800 m-0 mt-4">{patientProfile.height} / {patientProfile.weight}</p>
+                <p className="font-bold text-slate-800 m-0 mt-4">
+                  {patientProfile.height || '—'} / {patientProfile.weight || '—'}
+                </p>
               </div>
             </div>
           </div>
@@ -87,7 +93,7 @@ const PatientProfile = () => {
               <button className="btn btn-sm btn-outline" onClick={() => navigate('/dashboard/patient/settings')}>Update Password</button>
             </div>
             <div className="flex-between p-12 border rounded bg-slate-50" style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-              <div className="flex align-center gap-12"><Shield size={18} className="text-emerald-600"/> Aadhaar 2-Factor Authentication</div>
+              <div className="flex align-center gap-12"><Shield size={18} className="text-emerald-600"/> Mobile OTP 2-Factor Authentication</div>
               <span className="badge badge-success">Verified Active</span>
             </div>
           </div>

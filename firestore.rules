@@ -1,0 +1,83 @@
+rules_version = '2';
+
+// MediCare Firestore Security Rules
+// Strict patient isolation: an authenticated patient may ONLY read or write
+// documents located strictly under their own UID path: /patients/{uid}/...
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(patientId) {
+      return isSignedIn() && request.auth.uid == patientId;
+    }
+
+    function isValidHealthDetails(data) {
+      return !('healthDetails' in data)
+        || (
+          data.healthDetails is map
+          && data.healthDetails.weight is number
+          && data.healthDetails.weight > 0
+          && data.healthDetails.height is number
+          && data.healthDetails.height > 0
+          && data.healthDetails.systolicBP is int
+          && data.healthDetails.systolicBP > 0
+          && data.healthDetails.diastolicBP is int
+          && data.healthDetails.diastolicBP > 0
+          && data.healthDetails.systolicBP > data.healthDetails.diastolicBP
+        );
+    }
+
+    // Patient profile document (never allow plain-text password fields in Firestore)
+    // Also stores the patient's unique healthDetails under their own UID.
+    match /patients/{patientId} {
+      allow read: if isOwner(patientId);
+      allow create, update: if isOwner(patientId)
+        && !('password' in request.resource.data)
+        && !('confirmPassword' in request.resource.data)
+        && isValidHealthDetails(request.resource.data);
+      allow delete: if false; // Protect profile from accidental client deletion
+
+      // Uploaded medical reports & lab results
+      match /records/{recordId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // Prescriptions & medications
+      match /medications/{medicationId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // Vaccination history
+      match /vaccines/{vaccineId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // Appointments & timeline
+      match /appointments/{appointmentId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // Family medical history
+      match /familyHistory/{memberId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // AI Personal Health consent & preferences
+      match /preferences/{prefId} {
+        allow read, write: if isOwner(patientId);
+      }
+
+      // AI Chatbot conversation history
+      match /conversations/{conversationId} {
+        allow read, write: if isOwner(patientId);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

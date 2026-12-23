@@ -1,265 +1,535 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useMediLink } from '../../context/MediLinkContext';
 import Modal from '../shared/Modal';
-import { MapPin, Phone, Star, Navigation, Search, Filter, Compass, AlertTriangle, ShieldCheck, ExternalLink } from 'lucide-react';
+import {
+  MapPin, Phone, Navigation, Search, Compass, AlertTriangle,
+  ExternalLink, Loader2, Clock, Globe, RefreshCw, Accessibility
+} from 'lucide-react';
+import {
+  getCurrentCoordinates,
+  fetchNearbyHospitals,
+  getCachedNearbyHospitals,
+  getDirectionsUrl,
+  getOsmEmbedUrl,
+} from '../../services/hospitalService';
+
+const RADIUS_OPTIONS = [
+  { label: '5 km', value: 5000 },
+  { label: '10 km', value: 10000 },
+  { label: '20 km', value: 20000 },
+];
 
 const PatientHospitals = () => {
   const { showToast } = useMediLink();
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState('all'); // all, emergency, icu, ambulance
+  const [filterType, setFilterType] = useState('all'); // all, emergency, open24x7, phone
+  const [radiusMeters, setRadiusMeters] = useState(5000);
   const [userLocation, setUserLocation] = useState(null);
-  const [locationLoading, setLocationLoading] = useState(false);
+  const [areaName, setAreaName] = useState('');
+  const [hospitalsList, setHospitalsList] = useState([]);
+  const [loadingStep, setLoadingStep] = useState('idle'); // idle, locating, fetching
+  const [errorMessage, setErrorMessage] = useState('');
+  const [selectedHospital, setSelectedHospital] = useState(null);
   const [directionsHospital, setDirectionsHospital] = useState(null);
 
-  const hospitalsList = [
-    {
-      id: 'h1',
-      name: 'Apollo Hospital Jubilee Hills',
-      address: 'Road No. 72, Film Nagar, Hyderabad, Telangana 500033',
-      distance: '2.4 km',
-      phone: '+91 40 2360 7777',
-      beds: 18,
-      rating: 4.8,
-      ambulance: true,
-      emergency24x7: true,
-      specialties: ['Cardiology', 'Neurology', 'Oncology', 'Trauma Care'],
-      lat: 17.4156,
-      lng: 78.4121
-    },
-    {
-      id: 'h2',
-      name: 'Yashoda Hospital Somajiguda',
-      address: 'Raj Bhavan Rd, Somajiguda, Hyderabad, Telangana 500082',
-      distance: '4.8 km',
-      phone: '+91 40 4567 4567',
-      beds: 8,
-      rating: 4.6,
-      ambulance: true,
-      emergency24x7: true,
-      specialties: ['General Medicine', 'Orthopedics', 'ICU', 'Pulmonology'],
-      lat: 17.4239,
-      lng: 78.4589
-    },
-    {
-      id: 'h3',
-      name: 'KIMS Hospital Secunderabad',
-      address: 'Minister Rd, Krishna Nagar, Secunderabad, Telangana 500003',
-      distance: '7.2 km',
-      phone: '+91 40 4488 5000',
-      beds: 0,
-      rating: 4.4,
-      ambulance: false,
-      emergency24x7: true,
-      specialties: ['Nephrology', 'Pediatrics', 'Transplant Care'],
-      lat: 17.4411,
-      lng: 78.4877
-    },
-    {
-      id: 'h4',
-      name: 'CARE Hospitals Banjara Hills',
-      address: 'Road No 1, Banjara Hills, Hyderabad, Telangana 500034',
-      distance: '1.9 km',
-      phone: '+91 40 6165 6565',
-      beds: 12,
-      rating: 4.7,
-      ambulance: true,
-      emergency24x7: true,
-      specialties: ['Cardiology', 'Vascular Surgery', 'Emergency'],
-      lat: 17.4125,
-      lng: 78.4485
-    }
-  ];
+  const loadHospitalsForLocation = useCallback(async (coords, radius, { force = false, notify = false } = {}) => {
+    setLoadingStep('fetching');
+    setErrorMessage('');
+    try {
+      let result = await fetchNearbyHospitals(coords.lat, coords.lng, radius, { force });
 
-  const handleGetLocation = () => {
-    setLocationLoading(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const { latitude, longitude } = position.coords;
-          setUserLocation({ lat: latitude, lng: longitude });
-          setLocationLoading(false);
-          showToast(`Location retrieved: Lat ${latitude.toFixed(4)}, Lng ${longitude.toFixed(4)}`, 'success');
-        },
-        (error) => {
-          setLocationLoading(false);
-          setUserLocation({ lat: 17.4156, lng: 78.4121, fallback: true });
-          showToast('Location permission denied or unavailable. Using default coordinates (Hyderabad).', 'warning');
-        }
-      );
+      // If default 5 km returns nothing, auto-expand once to 10 km
+      if (result.hospitals.length === 0 && radius === 5000) {
+        result = await fetchNearbyHospitals(coords.lat, coords.lng, 10000, { force });
+        setRadiusMeters(10000);
+      }
+
+      setHospitalsList(result.hospitals);
+      setAreaName(result.area || '');
+      setSelectedHospital(result.hospitals[0] || null);
+
+      if (notify) {
+        showToast(
+          result.hospitals.length > 0
+            ? `Found ${result.hospitals.length} nearby hospital${result.hospitals.length === 1 ? '' : 's'}.`
+            : 'No hospitals found in this radius. Try expanding the search radius.',
+          result.hospitals.length > 0 ? 'success' : 'warning'
+        );
+      }
+    } catch (err) {
+      setErrorMessage(err?.message || 'Unable to load nearby hospitals right now. Please try again.');
+      setHospitalsList([]);
+      if (notify) {
+        showToast('Could not fetch nearby hospitals. Please try again.', 'danger');
+      }
+    } finally {
+      setLoadingStep('idle');
+    }
+  }, [showToast]);
+
+  const detectLocationAndFetch = useCallback(async ({ force = false, radius = radiusMeters, notify = false } = {}) => {
+    setLoadingStep('locating');
+    setErrorMessage('');
+    try {
+      const coords = await getCurrentCoordinates();
+      setUserLocation(coords);
+      await loadHospitalsForLocation(coords, radius, { force, notify });
+    } catch (err) {
+      setLoadingStep('idle');
+      setErrorMessage(err?.message || 'Unable to detect your location.');
+      if (notify) {
+        showToast(err?.message || 'Location access failed.', 'warning');
+      }
+    }
+  }, [loadHospitalsForLocation, radiusMeters, showToast]);
+
+  useEffect(() => {
+    const cached = getCachedNearbyHospitals();
+    if (cached && cached.location) {
+      setUserLocation(cached.location);
+      setRadiusMeters(cached.radiusMeters || 5000);
+      setAreaName(cached.area || '');
+      setHospitalsList(cached.hospitals || []);
+      setSelectedHospital(cached.hospitals?.[0] || null);
+      return;
+    }
+    detectLocationAndFetch({ radius: 5000, notify: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleRadiusChange = async (newRadius) => {
+    setRadiusMeters(newRadius);
+    if (userLocation) {
+      await loadHospitalsForLocation(userLocation, newRadius, { force: true, notify: true });
     } else {
-      setLocationLoading(false);
-      setUserLocation({ lat: 17.4156, lng: 78.4121, fallback: true });
-      showToast('Geolocation API not supported by browser.', 'warning');
+      await detectLocationAndFetch({ radius: newRadius, force: true, notify: true });
     }
   };
 
-  const filteredHospitals = hospitalsList.filter(h => {
-    const matchesSearch = h.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          h.specialties.some(s => s.toLowerCase().includes(searchQuery.toLowerCase()));
-    if (!matchesSearch) return false;
+  const filteredHospitals = hospitalsList.filter((h) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      h.name.toLowerCase().includes(q) ||
+      (h.address && h.address.toLowerCase().includes(q)) ||
+      (h.operator && h.operator.toLowerCase().includes(q)) ||
+      h.specialties.some((s) => s.toLowerCase().includes(q));
 
-    if (filterType === 'emergency') return h.emergency24x7;
-    if (filterType === 'icu') return h.beds > 0;
-    if (filterType === 'ambulance') return h.ambulance;
+    if (!matchesSearch) return false;
+    if (filterType === 'emergency') return h.emergency;
+    if (filterType === 'open24x7') return h.is24x7;
+    if (filterType === 'phone') return Boolean(h.phone);
     return true;
   });
 
+  const isLoading = loadingStep === 'locating' || loadingStep === 'fetching';
+  const activeMapHospital = selectedHospital || filteredHospitals[0] || null;
+  const mapUrl = userLocation
+    ? getOsmEmbedUrl(
+        activeMapHospital ? activeMapHospital.lat : userLocation.lat,
+        activeMapHospital ? activeMapHospital.lng : userLocation.lng,
+        activeMapHospital ? activeMapHospital.lat : userLocation.lat,
+        activeMapHospital ? activeMapHospital.lng : userLocation.lng
+      )
+    : null;
+
   return (
     <div className="animate-fade-in flex-col h-full" style={{ padding: '24px' }}>
-      <div className="flex-between mb-24 flex-wrap gap-16">
+      <div className="flex-between mb-24" style={{ flexWrap: 'wrap', gap: '16px' }}>
         <div>
           <h2 className="section-title m-0">Nearby Hospitals & Trauma Centers</h2>
-          <p className="text-sm text-secondary m-0">Locate 24/7 healthcare facilities, ICU availability & emergency routes</p>
+          <p className="caption m-0 mt-4">
+            {userLocation
+              ? `Real hospitals near ${areaName || `${userLocation.lat.toFixed(4)}, ${userLocation.lng.toFixed(4)}`}`
+              : 'Uses your live browser location to find real nearby hospitals'}
+          </p>
         </div>
 
-        <button 
-          className="btn btn-outline flex align-center gap-8"
-          onClick={handleGetLocation}
-          disabled={locationLoading}
-        >
-          <Compass size={18} className={locationLoading ? 'animate-spin' : ''} />
-          {userLocation ? 'Update Location' : 'Use Current Location'}
-        </button>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            value={radiusMeters}
+            onChange={(e) => handleRadiusChange(Number(e.target.value))}
+            disabled={isLoading}
+            style={{
+              height: '44px',
+              padding: '0 12px',
+              borderRadius: '12px',
+              border: '1px solid var(--border-color)',
+              background: '#fff',
+              color: 'var(--gray-800)',
+              fontWeight: 600,
+              fontSize: '14px',
+              cursor: 'pointer',
+            }}
+            aria-label="Search radius"
+          >
+            {RADIUS_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Within {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            className="btn btn-primary"
+            onClick={() => detectLocationAndFetch({ force: true, radius: radiusMeters, notify: true })}
+            disabled={isLoading}
+          >
+            {isLoading ? <Loader2 size={18} className="auth-spin" /> : <Compass size={18} />}
+            {userLocation ? 'Update Location' : 'Detect My Location'}
+          </button>
+        </div>
       </div>
 
       {/* Search & Filter Controls */}
-      <div className="glass-card mb-24 p-16 flex gap-16 flex-wrap align-center">
-        <div className="flex-1 flex align-center border rounded bg-slate-50 px-12" style={{ border: '1px solid #cbd5e1', borderRadius: '8px', background: '#f8fafc', padding: '8px 12px' }}>
-          <Search size={18} className="text-secondary mr-8" />
-          <input 
-            type="text" 
-            className="w-full bg-transparent border-none outline-none text-sm"
-            placeholder="Search hospital name or specialty (e.g. Cardiology, ICU, Apollo)..."
+      <div
+        className="premium-card mb-24"
+        style={{ padding: '16px', display: 'flex', flexDirection: 'row', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}
+      >
+        <div
+          style={{
+            flex: '1 1 260px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            border: '1px solid var(--gray-300)',
+            borderRadius: '10px',
+            background: 'var(--gray-50)',
+            padding: '10px 12px',
+          }}
+        >
+          <Search size={18} className="text-secondary" />
+          <input
+            type="text"
+            placeholder="Search hospital name, address, or specialty..."
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            style={{ width: '100%', border: 'none', background: 'transparent', outline: 'none' }}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ width: '100%', border: 'none', background: 'transparent', outline: 'none', fontSize: '14px', color: 'var(--gray-800)' }}
           />
         </div>
 
-        <div className="flex gap-8">
-          <button className={`btn btn-sm ${filterType === 'all' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterType('all')}>All</button>
-          <button className={`btn btn-sm ${filterType === 'emergency' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterType('emergency')}>24x7 Emergency</button>
-          <button className={`btn btn-sm ${filterType === 'icu' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterType('icu')}>ICU Beds Available</button>
-          <button className={`btn btn-sm ${filterType === 'ambulance' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterType('ambulance')}>Ambulance Service</button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button className={`btn btn-sm ${filterType === 'all' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilterType('all')}>
+            All ({hospitalsList.length})
+          </button>
+          <button className={`btn btn-sm ${filterType === 'emergency' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilterType('emergency')}>
+            Emergency
+          </button>
+          <button className={`btn btn-sm ${filterType === 'open24x7' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilterType('open24x7')}>
+            24/7 Open
+          </button>
+          <button className={`btn btn-sm ${filterType === 'phone' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilterType('phone')}>
+            With Phone
+          </button>
         </div>
       </div>
 
-      <div className="grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
+      {/* Location Error Banner */}
+      {errorMessage && !isLoading && (
+        <div
+          className="premium-card mb-24"
+          style={{
+            background: '#fef2f2',
+            borderColor: '#fecaca',
+            padding: '18px 20px',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '16px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', color: '#991b1b' }}>
+            <AlertTriangle size={22} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <strong style={{ display: 'block', marginBottom: '4px' }}>Location Required for Live Results</strong>
+              <span style={{ fontSize: '14px' }}>{errorMessage}</span>
+            </div>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => detectLocationAndFetch({ force: true, radius: radiusMeters, notify: true })}
+          >
+            <RefreshCw size={14} /> Retry Location
+          </button>
+        </div>
+      )}
+
+      <div className="grid-2" style={{ alignItems: 'start', gap: '24px' }}>
         {/* Hospital List */}
-        <div className="hospitals-list flex-col gap-16" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {filteredHospitals.length === 0 ? (
-            <div className="glass-card text-center p-32">
-              <AlertTriangle size={36} className="text-secondary mb-12" />
-              <h4>No Hospitals Match Criteria</h4>
-              <p className="text-secondary text-sm">Try clearing your search query or changing filters.</p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '620px', overflowY: 'auto', paddingRight: '4px' }}>
+          {isLoading ? (
+            <div className="premium-card" style={{ padding: '48px 24px', alignItems: 'center', textAlign: 'center', gap: '12px' }}>
+              <Loader2 size={36} color="var(--primary)" className="auth-spin" />
+              <h4 style={{ margin: 0, color: 'var(--gray-900)' }}>
+                {loadingStep === 'locating' ? 'Detecting your current location...' : 'Finding real hospitals near you...'}
+              </h4>
+              <p className="caption m-0">
+                {loadingStep === 'locating'
+                  ? 'Please allow location access when prompted by your browser.'
+                  : `Searching within ${(radiusMeters / 1000).toFixed(0)} km using live map data.`}
+              </p>
+            </div>
+          ) : !userLocation ? (
+            <div className="premium-card" style={{ padding: '48px 24px', alignItems: 'center', textAlign: 'center', gap: '12px' }}>
+              <Compass size={40} color="var(--primary)" />
+              <h4 style={{ margin: 0, color: 'var(--gray-900)' }}>Enable Location to Find Hospitals</h4>
+              <p className="caption m-0" style={{ maxWidth: '320px' }}>
+                Click below to allow your browser to detect your real coordinates and load hospitals closest to you.
+              </p>
+              <button
+                className="btn btn-primary btn-sm mt-8"
+                onClick={() => detectLocationAndFetch({ force: true, radius: 5000, notify: true })}
+              >
+                <Compass size={16} /> Allow Location Access
+              </button>
+            </div>
+          ) : filteredHospitals.length === 0 ? (
+            <div className="premium-card" style={{ padding: '40px 24px', alignItems: 'center', textAlign: 'center', gap: '12px' }}>
+              <AlertTriangle size={36} color="var(--gray-500)" />
+              <h4 style={{ margin: 0, color: 'var(--gray-900)' }}>No Hospitals Match Your Search</h4>
+              <p className="caption m-0">
+                {hospitalsList.length === 0
+                  ? 'No hospitals were found in this search radius.'
+                  : 'Try clearing your search query or switching filters.'}
+              </p>
+              {radiusMeters < 20000 && (
+                <button
+                  className="btn btn-secondary btn-sm mt-8"
+                  onClick={() => handleRadiusChange(radiusMeters < 10000 ? 10000 : 20000)}
+                >
+                  Expand Search to {radiusMeters < 10000 ? '10 km' : '20 km'}
+                </button>
+              )}
             </div>
           ) : (
-            filteredHospitals.map(h => (
-              <div key={h.id} className="glass-card flex-between align-center p-20 hover:shadow-md transition-all">
-                <div style={{ flex: 1, paddingRight: '16px' }}>
-                  <div className="flex align-center gap-8 mb-4">
-                    <h3 className="m-0 text-base font-bold">{h.name}</h3>
-                    <span className="badge badge-success flex align-center gap-4 text-xs">
-                      <Star size={12} fill="currentColor" /> {h.rating}
-                    </span>
-                  </div>
-                  <p className="text-xs text-secondary m-0 mb-8 flex align-center gap-4">
-                    <MapPin size={14} className="text-primary" /> {h.address} ({h.distance})
-                  </p>
+            filteredHospitals.map((h) => {
+              const isSelected = activeMapHospital?.id === h.id;
+              return (
+                <div
+                  key={h.id}
+                  onClick={() => setSelectedHospital(h)}
+                  className="premium-card"
+                  style={{
+                    padding: '18px 20px',
+                    cursor: 'pointer',
+                    borderColor: isSelected ? 'var(--primary)' : 'var(--border-color)',
+                    boxShadow: isSelected ? '0 0 0 2px rgba(37, 99, 235, 0.12), var(--shadow-subtle)' : 'var(--shadow-subtle)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap' }}>
+                    <div style={{ flex: '1 1 200px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--gray-900)' }}>{h.name}</h3>
+                        <span className="badge badge-primary">{h.distance}</span>
+                      </div>
 
-                  <div className="flex gap-8 flex-wrap mb-12">
-                    <span className={`badge ${h.beds > 0 ? 'badge-primary' : 'badge-danger'}`}>
-                      {h.beds > 0 ? `${h.beds} ICU Beds Free` : 'ICU Full'}
-                    </span>
-                    {h.ambulance && <span className="badge border">Ambulance Service</span>}
-                    {h.emergency24x7 && <span className="badge badge-success">24/7 Trauma</span>}
-                  </div>
+                      <p className="caption m-0 mb-8" style={{ display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
+                        <MapPin size={14} color="var(--primary)" style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <span>{h.address || `Coordinates: ${h.lat.toFixed(5)}, ${h.lng.toFixed(5)}`}</span>
+                      </p>
 
-                  <div className="flex gap-4 flex-wrap">
-                    {h.specialties.map((s, idx) => (
-                      <span key={idx} className="text-xs bg-slate-100 px-8 py-2 rounded text-slate-700" style={{ background: '#f1f5f9', padding: '2px 8px', borderRadius: '4px', fontSize: '11px' }}>{s}</span>
-                    ))}
+                      {h.openingHours && (
+                        <p className="caption m-0 mb-8" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Clock size={13} /> {h.openingHours}
+                        </p>
+                      )}
+
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        {h.emergency && <span className="badge badge-danger">Emergency</span>}
+                        {h.is24x7 && <span className="badge badge-success">24/7 Open</span>}
+                        {h.wheelchair && (
+                          <span className="badge badge-neutral">
+                            <Accessibility size={12} /> Wheelchair Access
+                          </span>
+                        )}
+                        {!h.emergency && !h.is24x7 && (
+                          <span className="badge badge-neutral">{h.facilityType}</span>
+                        )}
+                      </div>
+
+                      {h.specialties.length > 0 && (
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '8px' }}>
+                          {h.specialties.map((s, idx) => (
+                            <span
+                              key={idx}
+                              style={{
+                                background: 'var(--gray-100)',
+                                color: 'var(--gray-800)',
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                fontSize: '11px',
+                                fontWeight: 500,
+                              }}
+                            >
+                              {s}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0 }}>
+                      {h.phone ? (
+                        <a
+                          href={`tel:${h.phone.replace(/\s+/g, '')}`}
+                          className="btn btn-primary btn-sm"
+                          style={{ textDecoration: 'none' }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Phone size={14} /> Call
+                        </a>
+                      ) : (
+                        <span className="caption" style={{ textAlign: 'center', padding: '4px 8px' }}>
+                          No phone listed
+                        </span>
+                      )}
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDirectionsHospital(h);
+                        }}
+                      >
+                        <Navigation size={14} /> Route
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                <div className="flex-col gap-8 flex-shrink-0" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <a href={`tel:${h.phone.replace(/\s+/g, '')}`} className="btn btn-primary btn-sm flex align-center justify-center gap-4" style={{ textDecoration: 'none' }}>
-                    <Phone size={14} /> Call
-                  </a>
-                  <button className="btn btn-outline btn-sm flex align-center justify-center gap-4" onClick={() => setDirectionsHospital(h)}>
-                    <Navigation size={14} /> Route
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
-        {/* Mock Map View */}
-        <div className="hospital-map glass-card p-0 overflow-hidden relative min-h-[450px]" style={{ minHeight: '450px', borderRadius: '16px' }}>
-          <div className="absolute inset-0 bg-slate-200" style={{ background: '#e2e8f0 url(https://www.transparenttextures.com/patterns/cubes.png)' }}></div>
-
-          {/* User Location Marker */}
-          <div className="absolute top-1/2 left-1/2 bg-blue-600 rounded-full w-[24px] h-[24px] border-4 border-white shadow-xl z-20 animate-ping" style={{ transform: 'translate(-50%, -50%)', position: 'absolute', top: '50%', left: '50%' }}></div>
-          <div className="absolute top-1/2 left-1/2 bg-blue-600 text-white text-xs px-8 py-4 rounded-full shadow-lg z-20 font-bold" style={{ transform: 'translate(-50%, 16px)', position: 'absolute', top: '50%', left: '50%' }}>
-            You Are Here
-          </div>
-
-          {/* Hospital Map Markers */}
-          <div className="absolute top-1/4 left-1/3 bg-rose-600 text-white px-8 py-4 rounded-lg shadow-lg z-10 flex align-center gap-4 text-xs font-bold cursor-pointer" onClick={() => setDirectionsHospital(hospitalsList[0])}>
-            <MapPin size={14} /> Apollo (2.4 km)
-          </div>
-
-          <div className="absolute bottom-1/3 right-1/4 bg-rose-600 text-white px-8 py-4 rounded-lg shadow-lg z-10 flex align-center gap-4 text-xs font-bold cursor-pointer" onClick={() => setDirectionsHospital(hospitalsList[1])}>
-            <MapPin size={14} /> Yashoda (4.8 km)
-          </div>
-
-          <div className="absolute top-1/3 right-1/3 bg-rose-600 text-white px-8 py-4 rounded-lg shadow-lg z-10 flex align-center gap-4 text-xs font-bold cursor-pointer" onClick={() => setDirectionsHospital(hospitalsList[3])}>
-            <MapPin size={14} /> CARE (1.9 km)
-          </div>
-
-          <div className="absolute bottom-12 left-12 bg-white/90 backdrop-blur p-12 rounded-lg border text-xs shadow z-20">
-            <span className="font-bold block mb-4">Interactive Hospital Locator</span>
-            <span>Click any marker to open navigation & route directions</span>
-          </div>
+        {/* Live Embedded OpenStreetMap */}
+        <div
+          className="premium-card"
+          style={{ padding: 0, overflow: 'hidden', minHeight: '480px', position: 'sticky', top: '24px' }}
+        >
+          {mapUrl ? (
+            <>
+              <iframe
+                title={activeMapHospital ? `Map showing ${activeMapHospital.name}` : 'Map showing your current location'}
+                src={mapUrl}
+                style={{ width: '100%', height: '420px', border: 'none', display: 'block' }}
+                loading="lazy"
+              />
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderTop: '1px solid var(--border-color)',
+                  background: '#fff',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--gray-900)' }}>
+                    {activeMapHospital ? activeMapHospital.name : 'Your Current Location'}
+                  </div>
+                  <div className="caption">
+                    {activeMapHospital
+                      ? `${activeMapHospital.distance} away • Click a hospital card to focus map`
+                      : `Lat ${userLocation.lat.toFixed(4)}, Lng ${userLocation.lng.toFixed(4)}`}
+                  </div>
+                </div>
+                {activeMapHospital && (
+                  <a
+                    href={getDirectionsUrl(userLocation, activeMapHospital)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-primary btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Directions <ExternalLink size={14} />
+                  </a>
+                )}
+              </div>
+            </>
+          ) : (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '48px 24px', textAlign: 'center', gap: '12px', background: 'var(--gray-50)' }}>
+              <MapPin size={40} color="var(--primary)" />
+              <h4 style={{ margin: 0, color: 'var(--gray-900)' }}>Live Map Waiting for Location</h4>
+              <p className="caption m-0" style={{ maxWidth: '280px' }}>
+                Once your location is detected, this map will display real hospitals around you.
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
+      <p className="caption" style={{ marginTop: '16px', textAlign: 'right' }}>
+        Live hospital data powered by OpenStreetMap / Overpass API. Availability and phone numbers depend on community-maintained records.
+      </p>
+
       {/* DIRECTIONS MODAL */}
-      <Modal isOpen={!!directionsHospital} onClose={() => setDirectionsHospital(null)} title={`Navigation & Directions: ${directionsHospital?.name}`}>
-        <div>
-          <div className="bg-slate-50 p-16 rounded-lg border mb-16" style={{ background: '#f8fafc', padding: '16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-            <div className="flex-between mb-8">
-              <h4 className="m-0 text-base">{directionsHospital?.name}</h4>
-              <span className="badge badge-primary">{directionsHospital?.distance} away</span>
-            </div>
-            <p className="text-sm text-secondary m-0 mb-8"><MapPin size={14} className="inline mr-4 text-primary" />{directionsHospital?.address}</p>
-            <p className="text-sm text-secondary m-0"><Phone size={14} className="inline mr-4 text-emerald-600" />Contact: {directionsHospital?.phone}</p>
-          </div>
-
-          <div className="border rounded-lg p-16 mb-20 bg-blue-50/50" style={{ background: 'rgba(239, 246, 255, 0.5)', padding: '16px', borderRadius: '8px', border: '1px solid #bfdbfe' }}>
-            <h5 className="m-0 mb-8 text-blue-900 font-bold flex align-center gap-8"><Navigation size={16} /> Simulated Turn-by-Turn Route</h5>
-            <ol className="text-sm text-slate-700 m-0 pl-20 space-y-4" style={{ paddingLeft: '20px', lineHeight: '1.6' }}>
-              <li>Head West on Main Rd towards Jubilee Hills Circle (400m)</li>
-              <li>Turn Left at Road No. 36 Signal (1.2 km)</li>
-              <li>Continue straight past Apollo Checkpost (800m)</li>
-              <li>Hospital Emergency Entrance will be on your Left</li>
-            </ol>
-          </div>
-
-          <div className="flex gap-12 justify-end">
-            <button className="btn btn-outline" onClick={() => setDirectionsHospital(null)}>Close</button>
-            <a 
-              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(directionsHospital?.name + ' ' + directionsHospital?.address)}`} 
-              target="_blank" 
-              rel="noreferrer"
-              className="btn btn-primary flex align-center gap-8"
-              style={{ textDecoration: 'none' }}
+      <Modal
+        isOpen={!!directionsHospital}
+        onClose={() => setDirectionsHospital(null)}
+        title={`Directions: ${directionsHospital?.name || ''}`}
+      >
+        {directionsHospital && (
+          <div>
+            <div
+              style={{
+                background: 'var(--gray-50)',
+                padding: '16px',
+                borderRadius: '10px',
+                border: '1px solid var(--border-color)',
+                marginBottom: '16px',
+              }}
             >
-              Open in Google Maps <ExternalLink size={16} />
-            </a>
+              <div className="flex-between mb-8" style={{ gap: '12px', flexWrap: 'wrap' }}>
+                <h4 style={{ margin: 0, fontSize: '16px', color: 'var(--gray-900)' }}>{directionsHospital.name}</h4>
+                <span className="badge badge-primary">{directionsHospital.distance} away</span>
+              </div>
+              <p className="caption m-0 mb-8" style={{ display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
+                <MapPin size={14} color="var(--primary)" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <span>{directionsHospital.address || `Lat ${directionsHospital.lat.toFixed(5)}, Lng ${directionsHospital.lng.toFixed(5)}`}</span>
+              </p>
+              {directionsHospital.phone && (
+                <p className="caption m-0 mb-8" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Phone size={14} color="var(--success)" /> {directionsHospital.phone}
+                </p>
+              )}
+              {directionsHospital.openingHours && (
+                <p className="caption m-0 mb-8" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Clock size={14} /> {directionsHospital.openingHours}
+                </p>
+              )}
+              {directionsHospital.website && (
+                <p className="caption m-0" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Globe size={14} />
+                  <a href={directionsHospital.website} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)' }}>
+                    {directionsHospital.website}
+                  </a>
+                </p>
+              )}
+            </div>
+
+            <p className="caption" style={{ marginBottom: '20px' }}>
+              Open Google Maps below for real-time turn-by-turn navigation from your current GPS coordinates to this hospital.
+            </p>
+
+            <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button className="btn btn-secondary" onClick={() => setDirectionsHospital(null)}>
+                Close
+              </button>
+              <a
+                href={getDirectionsUrl(userLocation, directionsHospital)}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-primary"
+                style={{ textDecoration: 'none' }}
+              >
+                Open in Google Maps <ExternalLink size={16} />
+              </a>
+            </div>
           </div>
-        </div>
+        )}
       </Modal>
     </div>
   );

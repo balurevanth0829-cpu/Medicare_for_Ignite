@@ -1,92 +1,214 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { auth } from '../firebase';
 
-// Initialize the Gemini API client
-// Ensure VITE_GEMINI_API_KEY is set in your .env file
-const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null;
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
-// Helper to convert File object to GenerativePart (for multimodal requests)
-async function fileToGenerativePart(file) {
-  const base64EncodedDataPromise = new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result.split(',')[1]);
-    reader.readAsDataURL(file);
-  });
+export function stripMarkdownForSpeech(text = '') {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\|/g, ', ')
+    .replace(/^[#>\-*+]\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[-]{3,}/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+async function getAuthHeaders() {
+  const user = auth?.currentUser;
+  if (!user) {
+    const err = new Error('Please log in to use Medicare AI.');
+    err.statusCode = 401;
+    throw err;
+  }
+  const token = await user.getIdToken();
   return {
-    inlineData: { data: await base64EncodedDataPromise, mimeType: file.type },
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
   };
 }
 
-export const generateAIResponse = async (query, context = {}) => {
-  const lowerQuery = query.toLowerCase();
-  
-  // 1. Emergency Detection (Local Failsafe - Zero Latency)
-  const emergencyKeywords = ['chest pain', 'difficulty breathing', 'stroke', 'severe bleeding', 'unconscious', 'heart attack', 'seizure'];
-  const isEmergency = emergencyKeywords.some(keyword => lowerQuery.includes(keyword));
+function formatDocumentExtractionForContext(extraction, name) {
+  if (!extraction || typeof extraction !== 'object') return '';
+  const lines = [`Document: ${name || 'Medical Document'}`];
+  if (extraction.documentType) lines.push(`Type: ${extraction.documentType}`);
+  if (extraction.documentDate) lines.push(`Printed Date: ${extraction.documentDate}`);
+  if (extraction.summary) lines.push(`Summary: ${extraction.summary}`);
 
-  if (isEmergency) {
+  if (Array.isArray(extraction.labResults) && extraction.labResults.length > 0) {
+    lines.push('Lab Results:');
+    for (const row of extraction.labResults) {
+      lines.push(
+        `- ${row.testName || 'Test'}: ${row.value ?? 'N/A'} ${row.unit || ''} | Reference Range: ${row.referenceRange || 'Not provided'} | Status: ${row.status || 'Unknown'}`.trim()
+      );
+    }
+  }
+
+  if (Array.isArray(extraction.medications) && extraction.medications.length > 0) {
+    lines.push('Medications Printed:');
+    for (const med of extraction.medications) {
+      lines.push(`- ${med.name || 'Medicine'}: ${med.details || 'Not specified'}`);
+    }
+  }
+
+  if (Array.isArray(extraction.termExplanations) && extraction.termExplanations.length > 0) {
+    lines.push('Medical Terms:');
+    for (const item of extraction.termExplanations) {
+      lines.push(`- ${item.term}: ${item.meaning}`);
+    }
+  }
+
+  if (extraction.extractedText) {
+    lines.push(`Extracted Content:\n${String(extraction.extractedText).slice(0, 8000)}`);
+  }
+
+  if (Array.isArray(extraction.missingOrUnclear) && extraction.missingOrUnclear.length > 0) {
+    lines.push(`Missing or Unclear: ${extraction.missingOrUnclear.join('; ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+export async function fetchAIHealthStatus() {
+  try {
+    const resp = await fetch(`${API_BASE}/api/health`, { method: 'GET' });
+    if (!resp.ok) {
+      return { reachable: false, aiConfigured: false };
+    }
+    const data = await resp.json();
     return {
-      type: 'emergency',
-      text: 'This may be a medical emergency. Please call your local emergency services or visit the nearest hospital immediately. Do not rely solely on this AI assistant for urgent medical care.'
+      reachable: true,
+      aiConfigured: Boolean(data?.aiConfigured),
+      model: data?.model || '',
+      supportedFormats: Array.isArray(data?.supportedFormats) ? data.supportedFormats : [],
+    };
+  } catch {
+    return { reachable: false, aiConfigured: false };
+  }
+}
+
+export async function extractMedicalDocument(attachment, languageName = 'English (US)') {
+  if (!attachment) {
+    return { ok: false, error: 'No medical document provided.' };
+  }
+
+  try {
+    const headers = await getAuthHeaders();
+    const resp = await fetch(`${API_BASE}/api/documents/extract`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        attachment,
+        languageName,
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.ok) {
+      return {
+        ok: false,
+        statusCode: resp.status,
+        error: data?.error || 'Could not extract information from the uploaded document.',
+      };
+    }
+
+    const extraction = data.extraction || {};
+    return {
+      ok: true,
+      name: data.name || attachment.name,
+      mimeType: data.mimeType || attachment.mimeType,
+      extraction,
+      extractedContent: formatDocumentExtractionForContext(extraction, data.name || attachment.name),
+    };
+  } catch (err) {
+    if (err?.statusCode === 401) {
+      return { ok: false, statusCode: 401, error: err.message };
+    }
+    return {
+      ok: false,
+      error:
+        'Unable to reach the Medicare AI backend server. Make sure the backend server is running (`npm run server`) and try again.',
+    };
+  }
+}
+
+export const generateAIResponse = async (query, context = {}) => {
+  const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+  const attachments = Array.isArray(context.attachments) ? context.attachments : [];
+  const documentContexts = Array.isArray(context.documentContexts) ? context.documentContexts : [];
+
+  if (!trimmedQuery && attachments.length === 0) {
+    return {
+      type: 'error',
+      text: 'Please enter a message or attach a medical document before sending.',
     };
   }
 
-  // 2. Fallback if API key is missing
-  if (!genAI) {
+  const mode = context.mode === 'personal' ? 'personal' : 'general';
+  if (mode === 'personal' && context.consentGranted === false) {
     return {
-      type: 'standard',
-      text: `> **API Key Missing**: Please add \`VITE_GEMINI_API_KEY\` to your \`.env\` file to enable real AI responses.\n\n*Mock Response for your query:* I see you asked about "${query}". In a real scenario, Gemini would analyze this context and provide a structured answer.\n\n---\n*Disclaimer: This information is for educational purposes and is not a substitute for professional medical advice. Please consult a licensed healthcare provider for diagnosis and treatment.*`
+      type: 'consent_required',
+      text: 'Please grant permission first so Medicare AI can securely review your authorized health records in **My Personal Health** mode.',
     };
   }
 
   try {
-    // 3. Prepare the Gemini Request
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-    
-    const systemInstruction = `
-      You are the "MediCare Health Assistant". 
-      Your role is to provide empathetic, structured, and easy-to-understand medical and health information.
-      Use Markdown formatting (headings, bullet points, bold text).
-      If the user asks about specific diseases, medicines, or uploads a report, explain it clearly.
-      Do NOT prescribe medication or definitively diagnose. 
-      Keep answers concise but informative.
-    `;
+    const headers = await getAuthHeaders();
+    const resp = await fetch(`${API_BASE}/api/chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        query: trimmedQuery,
+        mode,
+        consentGranted: Boolean(context.consentGranted),
+        personalContextText: mode === 'personal' ? context.personalContextText || '' : '',
+        attachments,
+        documentContexts: documentContexts.map((d) => ({
+          name: d.name,
+          mimeType: d.mimeType,
+          summary: d.summary || d.extraction?.summary || '',
+          extractedContent: d.extractedContent || '',
+        })),
+        history: Array.isArray(context.history) ? context.history : [],
+        languageName: context.languageName || 'English (US)',
+      }),
+    });
 
-    let promptParts = [
-      systemInstruction,
-      `User Query: ${query}`
-    ];
+    const data = await resp.json().catch(() => ({}));
 
-    // If an attachment is provided, convert it and add to prompt
-    if (context.attachment) {
-      try {
-        const imagePart = await fileToGenerativePart(context.attachment);
-        promptParts.push(imagePart);
-        promptParts.push("Please analyze the attached document or image in the context of the user query.");
-      } catch (err) {
-        console.error("Error processing attachment for Gemini:", err);
-        promptParts.push(`(Note: The user tried to attach a file named ${context.attachment.name}, but it could not be processed.)`);
-      }
+    if (resp.status === 403 && data?.type === 'consent_required') {
+      return {
+        type: 'consent_required',
+        text: data.error || 'Consent is required before accessing personal health records.',
+      };
     }
 
-    // 4. Call Gemini API
-    const result = await model.generateContent(promptParts);
-    const response = await result.response;
-    let responseText = response.text();
+    if (!resp.ok || !data?.ok) {
+      return {
+        type: data?.type === 'emergency' ? 'emergency' : 'error',
+        text:
+          data?.error ||
+          'Medicare AI service is currently unavailable. Please try again in a moment.',
+      };
+    }
 
-    // 5. Append Disclaimer
-    const disclaimer = `\n\n---\n*Disclaimer: This information is for educational purposes and is not a substitute for professional medical advice. Please consult a licensed healthcare provider for diagnosis and treatment.*`;
-    
     return {
-      type: 'standard',
-      text: responseText + disclaimer
+      type: data.type || 'standard',
+      text: data.text,
+      mode: data.mode || mode,
     };
-
-  } catch (error) {
-    console.error("Gemini API Error:", error);
+  } catch (err) {
+    if (err?.statusCode === 401) {
+      return { type: 'error', text: err.message };
+    }
     return {
-      type: 'standard',
-      text: `I encountered an error connecting to the AI service. Please try again later.\n\nError details: ${error.message}`
+      type: 'error',
+      text:
+        'Unable to reach the Medicare AI backend server. Please ensure the backend server is running (`npm run server`) and check your internet connection.',
     };
   }
 };

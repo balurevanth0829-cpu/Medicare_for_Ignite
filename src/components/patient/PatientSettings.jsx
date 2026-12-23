@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
 import { useMediLink } from '../../context/MediLinkContext';
+import { auth } from '../../firebase';
 import Modal from '../shared/Modal';
 import { User, Lock, Bell, Globe, Shield, LogOut, Save, Camera, CheckCircle2, AlertTriangle, Key } from 'lucide-react';
 
 const PatientSettings = () => {
   const navigate = useNavigate();
-  const { patientProfile, updatePatientProfile, showToast } = useMediLink();
+  const { patientProfile, updatePatientProfile, logoutUser, showToast } = useMediLink();
   const [activeTab, setActiveTab] = useState('profile');
 
   // Modals
@@ -39,12 +41,24 @@ const PatientSettings = () => {
     emergencyBroadcast: true
   });
 
+  useEffect(() => {
+    setProfileForm({
+      name: patientProfile.name || '',
+      email: patientProfile.email || '',
+      phone: patientProfile.phone || '',
+      dob: patientProfile.dob || '',
+      address: patientProfile.address || '',
+      bloodGroup: patientProfile.bloodGroup || '',
+      photo: patientProfile.photo || '/patient-avatar.png'
+    });
+  }, [patientProfile]);
+
   const handleProfileSubmit = (e) => {
     e.preventDefault();
     updatePatientProfile(profileForm);
   };
 
-  const handlePasswordSubmit = (e) => {
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     if (!passwordForm.oldPassword) {
       showToast('Please enter your current password.', 'warning');
@@ -58,8 +72,25 @@ const PatientSettings = () => {
       showToast('New password and confirm password do not match.', 'danger');
       return;
     }
-    showToast('Password updated successfully!', 'success');
-    setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
+    if (!auth?.currentUser || !auth.currentUser.email) {
+      showToast('Please sign in again to update your password.', 'warning');
+      return;
+    }
+    try {
+      const credential = EmailAuthProvider.credential(auth.currentUser.email, passwordForm.oldPassword);
+      await reauthenticateWithCredential(auth.currentUser, credential);
+      await updatePassword(auth.currentUser, passwordForm.newPassword);
+      showToast('Password updated successfully!', 'success');
+      setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
+    } catch (err) {
+      const msg =
+        err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential'
+          ? 'Current password is incorrect.'
+          : err?.code === 'auth/weak-password'
+          ? 'New password is too weak. Use at least 6 characters.'
+          : 'Could not update password. Please try again.';
+      showToast(msg, 'danger');
+    }
   };
 
   const handlePhotoUpload = (e) => {
@@ -74,9 +105,10 @@ const PatientSettings = () => {
     }
   };
 
-  const handleLogout = () => {
-    showToast('Logged out successfully.', 'info');
-    navigate('/');
+  const handleLogout = async () => {
+    setIsLogoutModalOpen(false);
+    await logoutUser();
+    navigate('/', { replace: true });
   };
 
   return (
@@ -265,7 +297,7 @@ const PatientSettings = () => {
         <div className="p-16 text-center">
           <LogOut size={48} className="text-red-500 mb-16 mx-auto" />
           <h3 className="m-0 mb-8 font-bold text-slate-900">Are you sure you want to logout?</h3>
-          <p className="text-sm text-secondary mb-24">You will need to re-verify your Aadhaar or password to access your Health ID records.</p>
+          <p className="text-sm text-secondary mb-24">You will need to log in again with your email ID and password to access your Health ID records.</p>
           <div className="flex gap-12 justify-center">
             <button className="btn btn-outline" onClick={() => setIsLogoutModalOpen(false)}>Cancel</button>
             <button className="btn btn-primary bg-red-600 text-white font-bold" onClick={handleLogout} style={{ background: '#dc2626' }}>

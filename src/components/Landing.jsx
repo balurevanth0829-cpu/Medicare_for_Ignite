@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Brain, Ambulance, User, Stethoscope, Lock, Upload, FileText, Bot, Download, QrCode, Search, FolderOpen, ClipboardPlus, Siren, Activity } from 'lucide-react';
+import { ShieldCheck, Brain, Ambulance, User, Lock, Upload, FileText, Bot, Download, QrCode } from 'lucide-react';
 import './Landing.css';
 
 const Landing = () => {
@@ -14,17 +14,13 @@ const Landing = () => {
             <h1 className="landing-title">MediCare</h1>
             <div className="ecg-container">
               <svg className="ecg-line" viewBox="0 0 500 100" preserveAspectRatio="none">
-                <path 
-                  className="ecg-path" 
-                  d="M 0 50 L 30 50 L 40 35 L 50 50 L 65 50 L 75 10 L 85 90 L 95 50 L 120 50 L 130 35 L 140 50 L 500 50" 
+                <path
+                  className="ecg-path"
+                  d="M 0 50 L 30 50 L 40 35 L 50 50 L 65 50 L 75 10 L 85 90 L 95 50 L 120 50 L 130 35 L 140 50 L 500 50"
                 />
               </svg>
             </div>
           </div>
-          <h2 className="landing-subtitle">Universal AI Medical Record System</h2>
-          <p className="landing-description">
-            "Securely store and access patient medical records from any hospital using a unique Health ID. AI-powered healthcare for patients and doctors."
-          </p>
         </div>
 
         <div className="feature-badges">
@@ -49,14 +45,13 @@ const Landing = () => {
       </div>
 
       <div className="landing-right">
-        <div className="role-cards-container">
-          {/* Patient Card */}
+        <div className="role-cards-container" style={{ maxWidth: '460px' }}>
           <div className="role-card patient-card">
             <div className="card-header">
               <div className="icon-wrapper patient-icon-wrapper">
                 <User size={32} />
               </div>
-              <h3>Patient</h3>
+              <h3>Patient Portal</h3>
             </div>
             <ul className="card-features">
               <li>
@@ -96,65 +91,11 @@ const Landing = () => {
                 Health ID & QR Code
               </li>
             </ul>
-            <button 
+            <button
               className="role-action-btn patient-btn"
-              onClick={() => navigate('/login/patient')}
+              onClick={() => navigate('/')}
             >
-              Continue as Patient
-            </button>
-          </div>
-
-          {/* Doctor Card */}
-          <div className="role-card doctor-card">
-            <div className="card-header">
-              <div className="icon-wrapper doctor-icon-wrapper">
-                <Stethoscope size={32} />
-              </div>
-              <h3>Doctor</h3>
-            </div>
-            <ul className="card-features">
-              <li>
-                <div className="feature-icon-wrapper">
-                  <Search size={18} className="feature-icon" />
-                </div>
-                Search Patient using Health ID
-              </li>
-              <li>
-                <div className="feature-icon-wrapper">
-                  <FolderOpen size={18} className="feature-icon" />
-                </div>
-                View Complete Medical History
-              </li>
-              <li>
-                <div className="feature-icon-wrapper">
-                  <ClipboardPlus size={18} className="feature-icon" />
-                </div>
-                AI Prescription Assistant
-              </li>
-              <li>
-                <div className="feature-icon-wrapper">
-                  <Siren size={18} className="feature-icon" />
-                </div>
-                Emergency Access
-              </li>
-              <li>
-                <div className="feature-icon-wrapper">
-                  <Activity size={18} className="feature-icon" />
-                </div>
-                Medical Timeline
-              </li>
-              <li>
-                <div className="feature-icon-wrapper">
-                  <Stethoscope size={18} className="feature-icon" />
-                </div>
-                Treatment Recommendations
-              </li>
-            </ul>
-            <button 
-              className="role-action-btn doctor-btn"
-              onClick={() => navigate('/login/doctor')}
-            >
-              Continue as Doctor
+              Continue to Patient Login
             </button>
           </div>
         </div>

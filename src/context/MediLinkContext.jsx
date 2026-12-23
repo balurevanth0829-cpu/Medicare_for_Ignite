@@ -1,35 +1,55 @@
-import React, { createContext, useState, useContext } from 'react';
+import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc, setDoc, collection, getDocs, limit, query as fsQuery, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../firebase';
+import { generateHealthId, sanitizeProfileForFirestore } from '../services/authHelpers';
+import {
+  normalizeHealthDetailsRecord,
+  validateHealthDetails,
+} from '../services/healthDetailsHelpers';
 
 const MediLinkContext = createContext();
 
 export const useMediLink = () => useContext(MediLinkContext);
 
+const EMPTY_PATIENT_PROFILE = {
+  name: '',
+  healthId: '',
+  email: '',
+  phone: '',
+  dob: '',
+  gender: '',
+  bloodGroup: '',
+  height: '',
+  weight: '',
+  allergies: [],
+  conditions: [],
+  photo: '/patient-avatar.png',
+  address: ''
+};
+
 export const MediLinkProvider = ({ children }) => {
   // Toast Notification State
   const [toast, setToast] = useState(null);
 
-  const showToast = (message, type = 'success') => {
+  const showToast = useCallback((message, type = 'success') => {
     setToast({ id: Date.now(), message, type });
     setTimeout(() => {
       setToast(null);
     }, 4000);
-  };
+  }, []);
 
-  // Patient Profile State
-  const [patientProfile, setPatientProfile] = useState({
-    name: 'Vinay Kumar',
-    healthId: 'ML-2026-7G5K9',
-    email: 'vinay.kumar@example.com',
-    phone: '+91 98765 43210',
-    dob: '2005-08-14',
-    gender: 'Male',
-    bloodGroup: 'O+',
-    height: '175 cm',
-    weight: '70 kg',
-    allergies: ['Penicillin', 'Dust'],
-    photo: '/patient-avatar.png',
-    address: 'Banjara Hills, Hyderabad, Telangana'
-  });
+  // Firebase Auth State
+  const [authUser, setAuthUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // Patient Profile State (hydrated from Firebase Auth + Firestore)
+  const [patientProfile, setPatientProfile] = useState(EMPTY_PATIENT_PROFILE);
+
+  // Patient Health Details State (loaded strictly from Firestore under auth user UID; never localStorage)
+  const [healthDetails, setHealthDetails] = useState(null);
+  const [healthDetailsLoading, setHealthDetailsLoading] = useState(true);
+  const [healthDetailsError, setHealthDetailsError] = useState('');
 
   // Doctor Profile State
   const [doctorProfile, setDoctorProfile] = useState({
@@ -43,35 +63,8 @@ export const MediLinkProvider = ({ children }) => {
     photo: '/dr-barnard.png'
   });
 
-  // Records State
-  const [records, setRecords] = useState([
-    {
-      id: 'r1',
-      title: 'MRI Brain',
-      type: 'MRI',
-      hospital: 'Apollo Hospital',
-      doctor: 'Dr. Christian Barnard',
-      date: '2026-06-12',
-      status: 'Verified',
-      fileType: 'pdf',
-      aiSummary: 'The MRI scan shows no acute intracranial pathology. Ventricles and sulci are within normal limits for age.',
-      timeline: ['Uploaded by Dr. Christian Barnard', 'AI Analysis Complete', 'Reviewed by Patient'],
-      clinicalNotes: []
-    },
-    {
-      id: 'r2',
-      title: 'Blood Test (CBC)',
-      type: 'Blood Reports',
-      hospital: 'Yashoda Hospital',
-      doctor: 'Dr. Priya',
-      date: '2026-06-10',
-      status: 'Verified',
-      fileType: 'pdf',
-      aiSummary: 'All blood parameters are within normal ranges. Hemoglobin is 14.5 g/dL. WBC count is normal.',
-      timeline: ['Sample Collected', 'Lab Processed', 'Report Generated', 'AI Analysis Complete'],
-      clinicalNotes: []
-    }
-  ]);
+  // Records State (loaded from Firestore per authenticated patient)
+  const [records, setRecords] = useState([]);
 
   // Medicines State
   const [medicines, setMedicines] = useState([
@@ -184,11 +177,268 @@ export const MediLinkProvider = ({ children }) => {
     { id: 'n3', title: 'Upcoming Appointment', message: 'Consultation with Dr. Christian Barnard on Sep 10', time: '1 day ago', read: false, type: 'appointment' }
   ]);
 
+  // Listen to Firebase Authentication state and load the authenticated user's profile & records
+  useEffect(() => {
+    if (!auth) {
+      setAuthLoading(false);
+      return undefined;
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user || null);
+
+      if (!user) {
+        setPatientProfile(EMPTY_PATIENT_PROFILE);
+        setHealthDetails(null);
+        setHealthDetailsError('');
+        setHealthDetailsLoading(false);
+        setRecords([]);
+        setAuthLoading(false);
+        return;
+      }
+
+      setHealthDetailsLoading(true);
+      setHealthDetailsError('');
+
+      const fallbackProfile = {
+        ...EMPTY_PATIENT_PROFILE,
+        uid: user.uid,
+        name: user.displayName || '',
+        email: user.email || '',
+        healthId: generateHealthId(user.uid),
+      };
+      setPatientProfile(fallbackProfile);
+
+      if (db) {
+        try {
+          const snap = await getDoc(doc(db, 'patients', user.uid));
+          if (snap.exists()) {
+            const data = snap.data();
+            const safeData = sanitizeProfileForFirestore(data);
+            setPatientProfile({
+              ...fallbackProfile,
+              ...safeData,
+              uid: user.uid,
+              name: safeData.name || safeData.fullName || fallbackProfile.name,
+              email: safeData.email || fallbackProfile.email,
+              healthId: safeData.healthId || fallbackProfile.healthId,
+              allergies: Array.isArray(safeData.allergies) ? safeData.allergies : [],
+              conditions: Array.isArray(safeData.conditions) ? safeData.conditions : [],
+              photo: safeData.photo || '/patient-avatar.png',
+            });
+            setHealthDetails(normalizeHealthDetailsRecord(data));
+          } else {
+            // Create initial profile document without any password fields
+            await setDoc(
+              doc(db, 'patients', user.uid),
+              {
+                uid: user.uid,
+                name: fallbackProfile.name,
+                fullName: fallbackProfile.name,
+                email: fallbackProfile.email,
+                healthId: fallbackProfile.healthId,
+                role: 'patient',
+                photo: '/patient-avatar.png',
+                allergies: [],
+                conditions: [],
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+            setHealthDetails(null);
+          }
+        } catch (err) {
+          console.warn('[Auth] Could not load patient profile from Firestore:', err?.code || err?.message);
+          setHealthDetails(null);
+          setHealthDetailsError('Could not load your health details from the database.');
+        } finally {
+          setHealthDetailsLoading(false);
+        }
+
+        try {
+          const recSnap = await getDocs(fsQuery(collection(db, 'patients', user.uid, 'records'), limit(30)));
+          const loadedRecords = recSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          setRecords(loadedRecords);
+        } catch (err) {
+          console.warn('[Records] Could not load patient records from Firestore:', err?.code || err?.message);
+          setRecords([]);
+        }
+      } else {
+        setHealthDetailsLoading(false);
+      }
+
+      setAuthLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const logoutUser = useCallback(async () => {
+    try {
+      if (auth) {
+        await signOut(auth);
+      }
+      setAuthUser(null);
+      setPatientProfile(EMPTY_PATIENT_PROFILE);
+      setHealthDetails(null);
+      setHealthDetailsError('');
+      setHealthDetailsLoading(false);
+      setRecords([]);
+      showToast('Logged out successfully.', 'info');
+    } catch (err) {
+      console.error('[Auth] Logout failed:', err?.code || err?.message);
+      showToast('Could not log out cleanly. Please try again.', 'danger');
+    }
+  }, [showToast]);
+
   // Actions & Mutators
-  const updatePatientProfile = (updated) => {
-    setPatientProfile(prev => ({ ...prev, ...updated }));
+  const updatePatientProfile = async (updated) => {
+    const safeUpdate = sanitizeProfileForFirestore(updated);
+    setPatientProfile((prev) => ({ ...prev, ...safeUpdate }));
+
+    if (auth?.currentUser && db) {
+      try {
+        await setDoc(
+          doc(db, 'patients', auth.currentUser.uid),
+          {
+            ...safeUpdate,
+            ...(safeUpdate.name ? { fullName: safeUpdate.name } : {}),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('[Profile] Failed to update Firestore profile:', err?.code || err?.message);
+        showToast('Profile saved locally, but cloud sync failed.', 'warning');
+        return;
+      }
+    }
+
     showToast('Patient profile updated successfully!', 'success');
   };
+
+  const refreshHealthDetails = useCallback(async () => {
+    const user = auth?.currentUser;
+    if (!user || !db) {
+      setHealthDetails(null);
+      setHealthDetailsLoading(false);
+      return null;
+    }
+
+    setHealthDetailsLoading(true);
+    setHealthDetailsError('');
+    try {
+      const snap = await getDoc(doc(db, 'patients', user.uid));
+      if (snap.exists()) {
+        const data = snap.data();
+        const normalized = normalizeHealthDetailsRecord(data);
+        setHealthDetails(normalized);
+        setPatientProfile((prev) => ({
+          ...prev,
+          ...(data.weight !== undefined ? { weight: data.weight } : {}),
+          ...(data.height !== undefined ? { height: data.height } : {}),
+          ...(data.systolicBP !== undefined ? { systolicBP: data.systolicBP } : {}),
+          ...(data.diastolicBP !== undefined ? { diastolicBP: data.diastolicBP } : {}),
+          ...(data.healthDetails !== undefined ? { healthDetails: data.healthDetails } : {}),
+        }));
+        return normalized;
+      }
+      setHealthDetails(null);
+      return null;
+    } catch (err) {
+      console.warn('[HealthDetails] Failed to load from Firestore:', err?.code || err?.message);
+      setHealthDetailsError('Could not load your health details from the database.');
+      return null;
+    } finally {
+      setHealthDetailsLoading(false);
+    }
+  }, []);
+
+  const savePatientHealthDetails = useCallback(async (rawValues, badInputs = {}) => {
+    const user = auth?.currentUser;
+    if (!user) {
+      const err = new Error('You must be signed in to save your health details.');
+      err.code = 'auth/unauthenticated';
+      throw err;
+    }
+    if (!db) {
+      const err = new Error('Database connection is unavailable. Please try again later.');
+      err.code = 'firestore/unavailable';
+      throw err;
+    }
+
+    const validation = validateHealthDetails(rawValues, badInputs);
+    if (!validation.valid) {
+      const err = new Error('Please fix the validation errors before saving.');
+      err.validationErrors = validation.errors;
+      throw err;
+    }
+
+    const { weight, height, systolicBP, diastolicBP } = validation.values;
+    const isEditing = Boolean(healthDetails);
+    const patientDocRef = doc(db, 'patients', user.uid);
+
+    // Update the authenticated patient's single Firestore document to avoid duplicate records.
+    await setDoc(
+      patientDocRef,
+      {
+        healthDetails: {
+          weight,
+          height,
+          systolicBP,
+          diastolicBP,
+          updatedAt: serverTimestamp(),
+        },
+        weight: `${weight} kg`,
+        height: `${height} cm`,
+        systolicBP,
+        diastolicBP,
+        healthDetailsUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    // Re-read the persisted document so the dashboard reflects exact server-saved values & timestamp.
+    const updatedSnap = await getDoc(patientDocRef);
+    const savedData = updatedSnap.exists() ? updatedSnap.data() : null;
+    const normalized =
+      normalizeHealthDetailsRecord(savedData) || {
+        weight,
+        height,
+        systolicBP,
+        diastolicBP,
+        updatedAt: new Date().toISOString(),
+      };
+
+    setHealthDetails(normalized);
+    setHealthDetailsError('');
+    setPatientProfile((prev) => ({
+      ...prev,
+      height: `${height} cm`,
+      weight: `${weight} kg`,
+      systolicBP,
+      diastolicBP,
+      healthDetails: savedData?.healthDetails || {
+        weight,
+        height,
+        systolicBP,
+        diastolicBP,
+        updatedAt: normalized.updatedAt,
+      },
+    }));
+
+    showToast(
+      isEditing
+        ? 'Health details updated successfully!'
+        : 'Health details saved successfully!',
+      'success'
+    );
+    return normalized;
+  }, [healthDetails, showToast]);
 
   const updateDoctorProfile = (updated) => {
     setDoctorProfile(prev => ({ ...prev, ...updated }));
@@ -303,10 +553,18 @@ export const MediLinkProvider = ({ children }) => {
 
   return (
     <MediLinkContext.Provider value={{
+      authUser,
+      authLoading,
+      logoutUser,
       toast,
       showToast,
       patientProfile,
       updatePatientProfile,
+      healthDetails,
+      healthDetailsLoading,
+      healthDetailsError,
+      refreshHealthDetails,
+      savePatientHealthDetails,
       doctorProfile,
       updateDoctorProfile,
       records,

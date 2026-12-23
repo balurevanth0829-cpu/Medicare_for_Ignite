@@ -3,6 +3,8 @@ import { useMediLink } from '../../context/MediLinkContext';
 import { Upload, FileText, CheckCircle, Download, Eye, ShieldCheck, Trash2, Activity } from 'lucide-react';
 import ReportPreview from '../shared/ReportPreview';
 import { useNavigate } from 'react-router-dom';
+import { getActiveAuthUser, uploadPatientReportFile } from '../../services/patientDataService';
+import { inferMimeType } from '../../services/patientDataCore';
 
 const PatientUploadReports = () => {
   const { records, addRecord } = useMediLink(); // Assuming deleteRecord doesn't exist, we'll just mock delete if needed or hide it
@@ -27,32 +29,48 @@ const PatientUploadReports = () => {
     }
   };
 
-  const handleUpload = () => {
+  const handleUpload = async () => {
     if (!file) return;
     setIsUploading(true);
-    
-    // Simulate upload and AI processing delay
+
+    const recordId = `r_${Date.now()}`;
+    const mimeType = inferMimeType(file);
+    let storageMeta = null;
+
+    // Upload securely to patient-scoped Firebase Storage when Firebase Auth is active
+    try {
+      if (getActiveAuthUser()) {
+        storageMeta = await uploadPatientReportFile(file, recordId);
+      }
+    } catch (err) {
+      console.warn('[Upload] Firebase Storage upload failed, keeping session copy:', err?.code || err?.message);
+    }
+
+    addRecord({
+      id: recordId,
+      title: file.name.replace(/\.[^.]+$/, '') || 'Uploaded Document',
+      fileName: file.name,
+      type: 'Uploaded Report',
+      hospital: 'Self Uploaded',
+      doctor: 'Pending Review',
+      date: new Date().toISOString().split('T')[0],
+      status: storageMeta ? 'Verified' : 'Uploaded',
+      fileType: file.name.split('.').pop()?.toLowerCase() || 'pdf',
+      mimeType: storageMeta?.mimeType || mimeType || undefined,
+      storagePath: storageMeta?.storagePath || undefined,
+      downloadURL: storageMeta?.downloadURL || undefined,
+      fileObj: file,
+      aiSummary: 'Ready for AI analysis in the AI Clinical Health Assistant (My Personal Health mode).',
+      timeline: ['Uploaded by Patient', storageMeta ? 'Stored securely in Firebase Storage' : 'Available in active session']
+    });
+
+    setIsUploading(false);
+    setUploadSuccess(true);
+    setFile(null);
+
     setTimeout(() => {
-      addRecord({
-        id: Date.now(),
-        title: file.name.split('.')[0] || 'Uploaded Document',
-        type: 'Uploaded Report',
-        hospital: 'Self Uploaded',
-        doctor: 'Pending Review',
-        date: new Date().toISOString().split('T')[0],
-        status: 'Processing',
-        fileType: file.name.split('.').pop() || 'pdf',
-        aiSummary: 'AI is analyzing this newly uploaded document. Preliminary scan indicates standard format.',
-        timeline: ['Uploaded by Patient', 'AI Processing Initiated']
-      });
-      setIsUploading(false);
-      setUploadSuccess(true);
-      setFile(null); // Clear file after upload
-      
-      setTimeout(() => {
-        setUploadSuccess(false);
-      }, 3000);
-    }, 2000);
+      setUploadSuccess(false);
+    }, 3000);
   };
 
   return (

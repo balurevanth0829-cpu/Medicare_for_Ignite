@@ -1,259 +1,567 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, User, ShieldCheck, CheckCircle2, Loader2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  Activity,
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Mail,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
+import { auth, db } from '../firebase';
+import {
+  generateHealthId,
+  isValidEmail,
+  mapFirebaseAuthError,
+  validateLoginForm,
+  validateSignUpForm,
+} from '../services/authHelpers';
+import { useMediLink } from '../context/MediLinkContext';
 import './Auth.css';
 
 const PatientLogin = () => {
   const navigate = useNavigate();
-  const [step, setStep] = useState('aadhaar'); // aadhaar, otp, verifying, success, details
-  const [isRegistering, setIsRegistering] = useState(false);
-  const [aadhaar, setAadhaar] = useState('');
-  const [otp, setOtp] = useState('');
+  const location = useLocation();
+  const { showToast } = useMediLink();
+
+  const [mode, setMode] = useState('login'); // 'login' | 'signup' | 'forgot'
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [timer, setTimer] = useState(0);
-  
-  // Registration Details
-  const [name, setName] = useState('');
-  const [dob, setDob] = useState('');
+  const [errorAction, setErrorAction] = useState(null); // 'login' | 'signup' | null
+  const [infoMessage, setInfoMessage] = useState('');
 
-  useEffect(() => {
-    let interval = null;
-    if (timer > 0 && step === 'otp') {
-      interval = setInterval(() => {
-        setTimer((prev) => prev - 1);
-      }, 1000);
-    } else if (interval) {
-      clearInterval(interval);
+  const redirectPath = location.state?.from?.pathname || '/dashboard/patient';
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    setErrorAction(null);
+    setInfoMessage('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    if (nextMode !== 'signup') {
+      setConfirmPassword('');
     }
-    return () => clearInterval(interval);
-  }, [timer, step]);
+  };
 
-  const handleAadhaarSubmit = (e) => {
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    const cleanAadhaar = aadhaar.replace(/\D/g, '');
-    if (cleanAadhaar.length !== 12) {
-      setError('Please enter a valid 12-digit Aadhaar number.');
+    setErrorAction(null);
+    setInfoMessage('');
+
+    const validation = validateLoginForm({ email, password });
+    if (!validation.valid) {
+      setError(validation.error);
       return;
     }
-    setStep('otp');
-    setTimer(30);
-    setOtp('');
+
+    setLoading(true);
+    try {
+      await signInWithEmailAndPassword(auth, validation.email, password);
+      showToast('Logged in successfully! Welcome back to MediCare.', 'success');
+      navigate(redirectPath, { replace: true });
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'login');
+      setError(mapped.message);
+      setErrorAction(mapped.suggestAction);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleOtpSubmit = (e) => {
+  const handleSignUpSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    const cleanOtp = otp.replace(/\D/g, '');
-    if (cleanOtp.length !== 6) {
-      setError('Invalid OTP. Please try again.');
+    setErrorAction(null);
+    setInfoMessage('');
+
+    const validation = validateSignUpForm({
+      fullName,
+      email,
+      password,
+      confirmPassword,
+    });
+    if (!validation.valid) {
+      setError(validation.error);
       return;
     }
-    
-    // Demo verification logic
-    if (cleanOtp === '111111') {
-       setError('OTP expired. Please request a new OTP.');
-       return;
-    }
 
-    setStep('verifying');
-    setTimeout(() => {
-      setStep('success');
-      setTimeout(() => {
-        if (isRegistering) {
-          setStep('details');
-        } else {
-          navigate('/dashboard/patient');
-        }
-      }, 1500);
-    }, 1500);
+    setLoading(true);
+    try {
+      const credential = await createUserWithEmailAndPassword(
+        auth,
+        validation.email,
+        password
+      );
+      const user = credential.user;
+
+      // Update display name in Firebase Auth
+      await updateProfile(user, { displayName: validation.fullName });
+
+      // Save profile details to Firestore (never store plain-text passwords!)
+      await setDoc(
+        doc(db, 'patients', user.uid),
+        {
+          uid: user.uid,
+          name: validation.fullName,
+          fullName: validation.fullName,
+          email: validation.email,
+          healthId: generateHealthId(user.uid),
+          role: 'patient',
+          photo: '/patient-avatar.png',
+          allergies: [],
+          conditions: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      showToast('Account created successfully! Welcome to MediCare.', 'success');
+      navigate('/dashboard/patient', { replace: true });
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'signup');
+      setError(mapped.message);
+      setErrorAction(mapped.suggestAction);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleResendOtp = () => {
-    if (timer === 0) {
-      setTimer(30);
-      setOtp('');
-      setError('');
-      // simulate resend
-    }
-  };
-
-  const handleDetailsSubmit = (e) => {
+  const handleForgotPasswordSubmit = async (e) => {
     e.preventDefault();
-    if (!name || !dob) {
-      setError('Please fill in all details.');
+    setError('');
+    setErrorAction(null);
+    setInfoMessage('');
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Please enter your registered email ID.');
       return;
     }
-    setStep('verifying');
-    setTimeout(() => {
-      setStep('success');
-      setTimeout(() => {
-        navigate('/dashboard/patient');
-      }, 1500);
-    }, 1500);
-  };
+    if (!isValidEmail(cleanEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
 
-  const resetFlow = () => {
-    setStep('aadhaar');
-    setAadhaar('');
-    setOtp('');
-    setError('');
-    setIsRegistering(false);
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setInfoMessage(
+        `A password reset link has been sent to ${cleanEmail}. Please check your inbox (and spam folder).`
+      );
+      showToast('Password reset email sent!', 'success');
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'reset');
+      setError(mapped.message);
+      setErrorAction(mapped.suggestAction);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div className="auth-container">
       <div className="auth-card">
         <div className="auth-form-section">
-          {step === 'aadhaar' && (
-            <button className="back-btn" onClick={() => navigate('/')}>
-              <ArrowLeft size={16} /> Back to roles
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '20px' }}>
+            <Activity size={28} color="#2563EB" />
+            <span
+              style={{
+                fontSize: '1.5rem',
+                fontWeight: 800,
+                background: 'linear-gradient(90deg, #1D4ED8 0%, #2563EB 100%)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                letterSpacing: '-0.02em',
+              }}
+            >
+              MediCare
+            </span>
+          </div>
+
+          {mode !== 'forgot' ? (
+            <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                className={`auth-tab ${mode === 'login' ? 'active' : ''}`}
+                onClick={() => switchMode('login')}
+                disabled={loading}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'signup'}
+                className={`auth-tab ${mode === 'signup' ? 'active' : ''}`}
+                onClick={() => switchMode('signup')}
+                disabled={loading}
+              >
+                Sign Up
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="back-btn"
+              onClick={() => switchMode('login')}
+              disabled={loading}
+            >
+              <ArrowLeft size={16} /> Back to Login
             </button>
           )}
-          {(step === 'otp' || step === 'details') && (
-            <button className="back-btn" onClick={resetFlow}>
-              <ArrowLeft size={16} /> Back
-            </button>
-          )}
-          
-          {step === 'aadhaar' && (
+
+          {mode === 'login' && (
             <>
-              <h2 className="auth-title">{isRegistering ? 'Create Account' : 'Welcome Back'}</h2>
-              <p className="auth-subtitle">{isRegistering ? 'Register using your Aadhaar to create your Health ID.' : 'Login to access your medical records.'}</p>
-              
-              {error && <div className="text-red-500 mb-16 text-sm bg-red-50 p-8 rounded border border-red-100">{error}</div>}
-              
-              <form onSubmit={handleAadhaarSubmit}>
-                <div className="form-group">
-                  <label>Aadhaar Number</label>
-                  <input 
-                    type="password" 
-                    className="form-input tracking-widest text-lg font-mono" 
-                    placeholder="Enter 12-digit Aadhaar number"
-                    value={aadhaar}
-                    onChange={(e) => setAadhaar(e.target.value.replace(/\D/g, '').slice(0, 12))}
-                    required
-                  />
-                  <p className="text-xs text-slate-500 mt-8 flex items-start gap-4">
-                    <ShieldCheck size={14} className="text-primary flex-shrink-0 mt-2" />
-                    Your Aadhaar information is used only for secure patient authentication.
-                  </p>
+              <h2 className="auth-title">Welcome Back</h2>
+              <p className="auth-subtitle">
+                Login with your email ID and password to access your medical records.
+              </p>
+
+              {error && (
+                <div className="auth-alert auth-alert-error" role="alert">
+                  <AlertCircle size={18} className="auth-alert-icon" />
+                  <div>
+                    <span>{error}</span>
+                    {errorAction === 'signup' && (
+                      <button
+                        type="button"
+                        className="auth-inline-action"
+                        onClick={() => switchMode('signup')}
+                      >
+                        Go to Sign Up
+                      </button>
+                    )}
+                  </div>
                 </div>
-                
-                <button type="submit" className="btn-primary" style={{ marginTop: '24px' }}>
-                  Get OTP
-                </button>
-                
-                <div className="auth-footer" style={{ marginTop: '32px' }}>
-                  {isRegistering ? (
-                    <>Already have an account? <a href="#" onClick={(e) => { e.preventDefault(); setIsRegistering(false); }}>Login</a></>
+              )}
+
+              <form onSubmit={handleLoginSubmit} noValidate>
+                <div className="form-group">
+                  <label htmlFor="login-email">Email ID</label>
+                  <div className="auth-input-wrap">
+                    <Mail size={18} className="auth-input-icon" />
+                    <input
+                      id="login-email"
+                      type="email"
+                      autoComplete="email"
+                      className="form-input auth-input-padded"
+                      placeholder="Enter your email address"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group" style={{ marginBottom: '0.75rem' }}>
+                  <label htmlFor="login-password">Password</label>
+                  <div className="auth-input-wrap">
+                    <Lock size={18} className="auth-input-icon" />
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      className="form-input auth-input-padded auth-input-padded-right"
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-row" style={{ marginBottom: '1.5rem' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <ShieldCheck size={14} color="#2563EB" /> Secured by Firebase Auth
+                  </span>
+                  <button
+                    type="button"
+                    className="forgot-link auth-link-btn"
+                    onClick={() => switchMode('forgot')}
+                    disabled={loading}
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
+
+                <button type="submit" className="btn-primary auth-submit-btn" disabled={loading}>
+                  {loading ? (
+                    <>
+                      <Loader2 size={18} className="auth-spin" /> Logging in...
+                    </>
                   ) : (
-                    <>Don't have an account? <a href="#" onClick={(e) => { e.preventDefault(); setIsRegistering(true); }}>Create New Account</a></>
+                    'Login'
                   )}
+                </button>
+
+                <div className="auth-footer">
+                  Don't have an account?{' '}
+                  <a
+                    href="#signup"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      switchMode('signup');
+                    }}
+                  >
+                    Sign Up
+                  </a>
                 </div>
               </form>
             </>
           )}
 
-          {step === 'otp' && (
+          {mode === 'signup' && (
             <>
-              <h2 className="auth-title">Verify OTP</h2>
-              <p className="auth-subtitle text-green-600 mb-24 bg-green-50 p-12 rounded border border-green-100">
-                OTP sent successfully to your registered mobile number.
+              <h2 className="auth-title">Create Account</h2>
+              <p className="auth-subtitle">
+                Register to manage your health records and chat with Medicare AI.
               </p>
-              
-              {error && <div className="text-red-500 mb-16 text-sm bg-red-50 p-8 rounded border border-red-100">{error}</div>}
-              
-              <form onSubmit={handleOtpSubmit}>
-                <div className="form-group">
-                  <label>Enter the 6-digit OTP</label>
-                  <input 
-                    type="text" 
-                    className="form-input tracking-widest text-2xl text-center font-mono letter-spacing-2" 
-                    placeholder="_ _ _ _ _ _"
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    required
-                  />
+
+              {error && (
+                <div className="auth-alert auth-alert-error" role="alert">
+                  <AlertCircle size={18} className="auth-alert-icon" />
+                  <div>
+                    <span>{error}</span>
+                    {errorAction === 'login' && (
+                      <button
+                        type="button"
+                        className="auth-inline-action"
+                        onClick={() => switchMode('login')}
+                      >
+                        Go to Login
+                      </button>
+                    )}
+                  </div>
                 </div>
-                
-                <button type="submit" className="btn-primary" style={{ marginTop: '24px' }}>
-                  Verify OTP
-                </button>
-                
-                <div className="text-center mt-24 text-sm">
-                  <span className="text-slate-600">Didn't receive OTP? </span>
-                  {timer > 0 ? (
-                    <span className="text-slate-400">Resend OTP in {timer}s</span>
-                  ) : (
-                    <a href="#" onClick={(e) => { e.preventDefault(); handleResendOtp(); }} className="text-primary font-medium hover:underline">Resend OTP</a>
-                  )}
+              )}
+
+              <form onSubmit={handleSignUpSubmit} noValidate>
+                <div className="form-group">
+                  <label htmlFor="signup-name">Full Name</label>
+                  <div className="auth-input-wrap">
+                    <User size={18} className="auth-input-icon" />
+                    <input
+                      id="signup-name"
+                      type="text"
+                      autoComplete="name"
+                      className="form-input auth-input-padded"
+                      placeholder="Enter your full name"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                  </div>
                 </div>
 
-                <div className="mt-32 p-12 bg-slate-50 border rounded text-xs text-slate-500 text-center">
-                  <strong>Demo Mode:</strong> Any 6-digit OTP will work except '111111' which simulates an expired OTP.
+                <div className="form-group">
+                  <label htmlFor="signup-email">Email ID</label>
+                  <div className="auth-input-wrap">
+                    <Mail size={18} className="auth-input-icon" />
+                    <input
+                      id="signup-email"
+                      type="email"
+                      autoComplete="email"
+                      className="form-input auth-input-padded"
+                      placeholder="Enter your email address"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="signup-password">Password</label>
+                  <div className="auth-input-wrap">
+                    <Lock size={18} className="auth-input-icon" />
+                    <input
+                      id="signup-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      className="form-input auth-input-padded auth-input-padded-right"
+                      placeholder="Create a password (min. 6 characters)"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="signup-confirm">Confirm Password</label>
+                  <div className="auth-input-wrap">
+                    <Lock size={18} className="auth-input-icon" />
+                    <input
+                      id="signup-confirm"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      className="form-input auth-input-padded auth-input-padded-right"
+                      placeholder="Re-enter your password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    >
+                      {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </div>
+
+                <button type="submit" className="btn-primary auth-submit-btn" disabled={loading}>
+                  {loading ? (
+                    <>
+                      <Loader2 size={18} className="auth-spin" /> Creating account...
+                    </>
+                  ) : (
+                    'Create Account'
+                  )}
+                </button>
+
+                <div className="auth-footer">
+                  Already have an account?{' '}
+                  <a
+                    href="#login"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      switchMode('login');
+                    }}
+                  >
+                    Login
+                  </a>
                 </div>
               </form>
             </>
           )}
 
-          {step === 'verifying' && (
-            <div className="flex flex-col items-center justify-center py-64">
-              <Loader2 size={48} className="text-primary animate-spin mb-24" />
-              <h3 className="text-xl font-medium text-slate-800">Verifying your identity...</h3>
-              <p className="text-slate-500 mt-8">Please wait securely.</p>
-            </div>
-          )}
-
-          {step === 'success' && (
-            <div className="flex flex-col items-center justify-center py-64 animate-fade-in">
-              <CheckCircle2 size={64} className="text-green-500 mb-24" />
-              <h3 className="text-2xl font-bold text-slate-800">Identity Verified ✓</h3>
-              <p className="text-slate-500 mt-8">
-                {isRegistering ? 'Preparing your dashboard...' : 'Redirecting to your dashboard...'}
-              </p>
-            </div>
-          )}
-
-          {step === 'details' && (
+          {mode === 'forgot' && (
             <>
-              <h2 className="auth-title">Complete Registration</h2>
-              <p className="auth-subtitle">Enter your basic details to create your Patient Account and Health ID.</p>
-              
-              {error && <div className="text-red-500 mb-16 text-sm bg-red-50 p-8 rounded border border-red-100">{error}</div>}
-              
-              <form onSubmit={handleDetailsSubmit}>
-                <div className="form-group">
-                  <label>Full Name</label>
-                  <input 
-                    type="text" 
-                    className="form-input" 
-                    placeholder="e.g. Vinay Kumar"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                  />
+              <h2 className="auth-title">Reset Password</h2>
+              <p className="auth-subtitle">
+                Enter your registered email ID and we'll send you a secure password reset link.
+              </p>
+
+              {error && (
+                <div className="auth-alert auth-alert-error" role="alert">
+                  <AlertCircle size={18} className="auth-alert-icon" />
+                  <div>
+                    <span>{error}</span>
+                    {errorAction === 'signup' && (
+                      <button
+                        type="button"
+                        className="auth-inline-action"
+                        onClick={() => switchMode('signup')}
+                      >
+                        Go to Sign Up
+                      </button>
+                    )}
+                  </div>
                 </div>
-                
-                <div className="form-group">
-                  <label>Date of Birth</label>
-                  <input 
-                    type="date" 
-                    className="form-input" 
-                    value={dob}
-                    onChange={(e) => setDob(e.target.value)}
-                    required
-                  />
+              )}
+
+              {infoMessage && (
+                <div className="auth-alert auth-alert-success" role="status">
+                  <CheckCircle2 size={18} className="auth-alert-icon" />
+                  <span>{infoMessage}</span>
                 </div>
-                
-                <button type="submit" className="btn-primary" style={{ marginTop: '24px' }}>
-                  Create Patient Account
+              )}
+
+              <form onSubmit={handleForgotPasswordSubmit} noValidate>
+                <div className="form-group">
+                  <label htmlFor="reset-email">Email ID</label>
+                  <div className="auth-input-wrap">
+                    <Mail size={18} className="auth-input-icon" />
+                    <input
+                      id="reset-email"
+                      type="email"
+                      autoComplete="email"
+                      className="form-input auth-input-padded"
+                      placeholder="Enter your registered email address"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      disabled={loading}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <button type="submit" className="btn-primary auth-submit-btn" disabled={loading}>
+                  {loading ? (
+                    <>
+                      <Loader2 size={18} className="auth-spin" /> Sending reset link...
+                    </>
+                  ) : (
+                    'Send Reset Link'
+                  )}
                 </button>
+
+                <div className="auth-footer">
+                  Remember your password?{' '}
+                  <a
+                    href="#login"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      switchMode('login');
+                    }}
+                  >
+                    Back to Login
+                  </a>
+                </div>
               </form>
             </>
           )}
         </div>
-        
+
         <div className="auth-illustration">
           <div style={{ textAlign: 'center' }}>
             <User size={120} color="#2563EB" style={{ marginBottom: '20px' }} />
